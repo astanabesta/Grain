@@ -3,7 +3,18 @@
 - **Android (`Grain-vVERSION.apk`):** Install directly via **MENU → SET UP → APP UPDATE** (on `v0.8.9+`) or download **`Grain-vVERSION.apk`** below and tap once to update in-place (keeps all LUTs, recipes, tunings, and photos). Still the lean build — ~5.4 MB, everything fully offline.
 - **iOS (`Grain-iOS-vVERSION.ipa` — Free Sideload):** unchanged this round (sideload instructions as before).
 
-### What's new in v0.9.45 — swipe inside the gallery too
+### What's new in v0.9.46 — a tour the first time you open the app
+
+- **The first-run tour grew three steps.** After the intro you now meet the camera before you use
+  it: tap the numbered markers on the camera back to learn each control, turn a **working film
+  dial** to feel how switching films works (with a peek at FILMS & TUNING), and walk through
+  PLAY → grid → gallery swipe in three quick panels.
+- **First-visit hints, once each:** a toast right after the tour (film dial + menu), a tip the
+  first time FILMS & TUNING opens, a hint the first time you press PLAY, and a swipe reminder the
+  first time you open the photo grid.
+- **Replay anytime:** `MENU → SET UP → INTRO GUIDE` now starts at "Meet your camera".
+
+### Previously in v0.9.45 — swipe inside the gallery too
 
 - **The gallery photo page swipes now.** MENU → gallery → tap a photo: drag that photo left or
   right to step to the previous/next one — the same drag-follow feel as the viewer (momentum,

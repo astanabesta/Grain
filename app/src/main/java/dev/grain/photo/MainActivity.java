@@ -90,6 +90,34 @@ public final class MainActivity extends ComponentActivity
   private String mode = "camera";
   private int drive, dispMode, viewMode, finish, uiRotation, deviceRotation, afFeedback, isoSetting,
       flashMode, onboardingStep, onboardingStock = 1;
+  /** First-run tour state: selected camera-back marker, film-drum index, photos panel. */
+  private int onboardingHot, onboardingFilm, onboardingPanel;
+  private TextView onboardingHotName, onboardingHotCap;
+  private TextView onboardingFilmName, onboardingFilmSub, onboardingFilmChip;
+  private View onboardingFilmSwatch;
+  private TextView onboardingPanelName, onboardingPanelCap;
+  private static final String[] OB_FILM_CODES = {"DAY", "CST", "GLN", "AFT", "PTR", "CC", "GLD", "TX"};
+  private static final String[] OB_FILM_NAMES = {
+    "DAYLIGHT",
+    "COAST",
+    "GOLDEN",
+    "AFTERHOURS",
+    "REGGIE'S PORTRA",
+    "CLASSIC CHROME",
+    "KODAK GOLD 200",
+    "TRI-X 400"
+  };
+  private static final String[] OB_FILM_SUBS = {
+    "phone ISP look",
+    "phone ISP look",
+    "phone ISP look",
+    "phone ISP look",
+    "recipe · developed from RAW",
+    "film simulation · developed from RAW",
+    "recipe · developed from RAW",
+    "recipe · developed from RAW"
+  };
+  private static final boolean[] OB_FILM_RAW = {false, false, false, false, true, true, true, true};
   private long shutterNs;
   private boolean evf, powerOn = true, aeLock, isoDial, evCustom, sounds = true, showHistogram = true,
       showLevel = true, autoRotate = true, halfPressed, halfClosedOverlay, neutralHeld;
@@ -1066,6 +1094,22 @@ public final class MainActivity extends ComponentActivity
     hp.gravity = Gravity.CENTER;
     hp.bottomMargin = dp(10);
     body.addView(handle, hp);
+    if (preferences.getBoolean("hintFilmLab", true)) {
+      preferences.edit().putBoolean("hintFilmLab", false).apply();
+      TextView filmTip =
+          text(
+              "First time? Swipe the cards to preview films — drag Film strength to taste.",
+              11.5f,
+              0xfff0c9b4);
+      filmTip.setLineSpacing(0, 1.3f);
+      filmTip.setBackground(bg(0x1ae76736, 9, 0x55e76736, 1));
+      filmTip.setPadding(dp(11), dp(8), dp(11), dp(8));
+      LinearLayout.LayoutParams ftp = new LinearLayout.LayoutParams(-1, -2);
+      ftp.leftMargin = dp(22);
+      ftp.rightMargin = dp(22);
+      ftp.bottomMargin = dp(12);
+      body.addView(filmTip, ftp);
+    }
     sheetHeader(
         body, "A feeling, fine-tuned.", "CHANGES ARE LIVE. NO APPLY BUTTON.", dialog::dismiss);
     HorizontalScrollView carousel = new HorizontalScrollView(this);
@@ -3681,13 +3725,25 @@ public final class MainActivity extends ComponentActivity
     preferences.edit().putBoolean("onboardingDone", true).apply();
     closePanel();
     if (resumed && preview.isAvailable()) openCamera();
+    if (preferences.getBoolean("hintCamera", true)) {
+      preferences.edit().putBoolean("hintCamera", false).apply();
+      if (back != null)
+        back.postDelayed(
+            () ->
+                back.toast(
+                    "DRAG THE FILM DIAL TO CHANGE FILM",
+                    "OK opens the menu · PLAY opens your photos"),
+            700);
+    }
   }
 
   /**
    * Literal, unmistakable photographic hardware illustrations rendered natively on {@link Canvas}
-   * for each onboarding step (zero monospace/terminal fonts):
+   * for the illustrated onboarding steps (zero monospace/terminal fonts):
    * 0 = 35mm film canister & sprocketed strip, 1 = circular engraved shutter speed dial,
-   * 2 = rangefinder camera + privacy lock badge, 3 = full two-tone rangefinder camera body.
+   * 5 = rangefinder camera + privacy lock badge, 6 = full two-tone rangefinder camera body.
+   * Steps 2-4 are the interactive guides (onboardingCameraGuide / onboardingFilmGuide /
+   * onboardingPhotosGuide).
    */
   private View onboardingSculpture(int step, boolean permGranted) {
     return new View(this) {
@@ -3878,8 +3934,8 @@ public final class MainActivity extends ComponentActivity
           p.setStyle(Paint.Style.FILL);
           p.setColor(0xff232520);
           c.drawCircle(cx, dcy, dp(5.5f), p);
-        } else if (step == 2) {
-          // Step 3 ("Camera access, privately."): Rangefinder Camera + Privacy Lock Badge
+        } else if (step == 5) {
+          // Step 5 ("Camera access, privately."): Rangefinder Camera + Privacy Lock Badge
           float bw = dp(160), bh = dp(106);
           float bl = cx - bw * .5f, bt = cy - bh * .5f;
           int badgeColor = permGranted ? 0xff4ca96b : ORANGE;
@@ -4033,7 +4089,7 @@ public final class MainActivity extends ComponentActivity
    */
   private void showOnboarding(int step) {
     stopMagnifier();
-    onboardingStep = Math.max(0, Math.min(3, step));
+    onboardingStep = Math.max(0, Math.min(6, step));
     if (panel != null) root.removeView(panel);
     page = "onboarding";
     setDarkSystemBars(true);
@@ -4068,7 +4124,7 @@ public final class MainActivity extends ComponentActivity
     brand.setText(mark);
     top.addView(brand, new LinearLayout.LayoutParams(0, -2, 1));
 
-    if (onboardingStep < 3 || alreadyDone) {
+    if (onboardingStep < 6 || alreadyDone) {
       TextView skip =
           button(
               alreadyDone ? "Close" : "Skip",
@@ -4076,7 +4132,7 @@ public final class MainActivity extends ComponentActivity
               obMuted,
               () -> {
                 if (alreadyDone) closeOnboarding();
-                else showOnboarding(camGranted ? 3 : 2);
+                else showOnboarding(camGranted ? 6 : 5);
               });
       skip.setTypeface(Typeface.SANS_SERIF);
       skip.setPadding(dp(8), dp(6), dp(2), dp(6));
@@ -4090,9 +4146,17 @@ public final class MainActivity extends ComponentActivity
     stage.setGravity(Gravity.CENTER);
     panel.addView(stage, new LinearLayout.LayoutParams(-1, 0, 1));
 
-    stage.addView(
-        onboardingSculpture(onboardingStep, camGranted),
-        new LinearLayout.LayoutParams(-1, dp(onboardingStep == 3 ? 168 : 206)));
+    if (onboardingStep == 2) {
+      stage.addView(onboardingCameraGuide(), new LinearLayout.LayoutParams(-1, -2));
+    } else if (onboardingStep == 3) {
+      stage.addView(onboardingFilmGuide(), new LinearLayout.LayoutParams(-1, -2));
+    } else if (onboardingStep == 4) {
+      stage.addView(onboardingPhotosGuide(), new LinearLayout.LayoutParams(-1, -2));
+    } else {
+      stage.addView(
+          onboardingSculpture(onboardingStep, camGranted),
+          new LinearLayout.LayoutParams(-1, dp(onboardingStep == 6 ? 168 : 206)));
+    }
 
     if (onboardingStep == 1) {
       String[] speeds = {"Auto", "1/1000", "1/500", "1/250"};
@@ -4121,7 +4185,7 @@ public final class MainActivity extends ComponentActivity
         strip.addView(pill, new LinearLayout.LayoutParams(-2, -2));
       }
       stage.addView(strip, slp);
-    } else if (onboardingStep == 3) {
+    } else if (onboardingStep == 6) {
       LinearLayout seg = row();
       seg.setGravity(Gravity.CENTER);
       seg.setBackground(bg(obSurface, 999, obLine, 1));
@@ -4141,7 +4205,7 @@ public final class MainActivity extends ComponentActivity
                   finish = idx;
                   if (back != null) back.setFinish(finish);
                   savePrefs();
-                  showOnboarding(3);
+                  showOnboarding(6);
                 });
         opt.setTypeface(Typeface.SANS_SERIF, sel ? Typeface.BOLD : Typeface.NORMAL);
         opt.setBackground(bg(sel ? 0xff2a2c27 : 0x00000000, 999, 0, 0));
@@ -4156,12 +4220,18 @@ public final class MainActivity extends ComponentActivity
     String[] titles = {
       "Shoot like film.",
       "Real manual controls.",
+      "Meet your camera.",
+      "Set your first film.",
+      "Your photos.",
       "Camera access, privately.",
       "Choose your camera body."
     };
     String[] subtitles = {
       "True sensor RAW and classic film stocks, without AI over-processing.",
       "Dial in shutter speed, ISO, flash, and focus just like a rangefinder.",
+      "Every control has a home. Tap a marker to learn what it does.",
+      "Turn the FILM dial — like a real camera, changes are live.",
+      "Shoot, browse, and swipe — nothing hidden.",
       "Used only to take photos. Nothing leaves your phone—no account, no cloud.",
       "Pick Silver, Black, or Graphite. You can switch anytime in Menu."
     };
@@ -4182,17 +4252,17 @@ public final class MainActivity extends ComponentActivity
     subLp.bottomMargin = dp(26);
     panel.addView(sub, subLp);
 
-    // 4 minimal progress dashes
+    // 7 minimal progress dashes
     LinearLayout dots = row();
     dots.setGravity(Gravity.CENTER_VERTICAL);
     LinearLayout.LayoutParams dotsLp = new LinearLayout.LayoutParams(-1, -2);
     dotsLp.bottomMargin = dp(18);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 7; i++) {
       boolean active = i == onboardingStep;
       View dot = new View(this);
       dot.setBackground(bg(active ? obInk : 0xff2c2e29, 4, 0, 0));
       LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(active ? 28 : 14), dp(3));
-      if (i < 3) dlp.rightMargin = dp(6);
+      if (i < 6) dlp.rightMargin = dp(6);
       dots.addView(dot, dlp);
     }
     panel.addView(dots, dotsLp);
@@ -4212,8 +4282,8 @@ public final class MainActivity extends ComponentActivity
       actions.addView(prev, plp);
     }
 
-    boolean isLast = onboardingStep == 3;
-    boolean askPermNow = onboardingStep == 2 && !camGranted;
+    boolean isLast = onboardingStep == 6;
+    boolean askPermNow = onboardingStep == 5 && !camGranted;
     String ctaLabel =
         isLast ? "Open Camera" : askPermNow ? "Allow Camera" : "Continue";
     TextView next =
@@ -4238,11 +4308,481 @@ public final class MainActivity extends ComponentActivity
     panel.addView(actions, new LinearLayout.LayoutParams(-1, -2));
   }
 
+  /**
+   * Step 2 of the tour — the camera back with numbered markers: tap one to learn what that
+   * control does. Drawn in a 320x196 design space and scaled to fit.
+   */
+  private View onboardingCameraGuide() {
+    LinearLayout box = column();
+    final String[][] hots = {
+      {"FILM", "Drag it to switch films — everything updates live."},
+      {"SHUTTER", "Tap to shoot. Half-hold to focus first."},
+      {"OK", "Opens the menu: I.Q. · AF · SHOOT · SET UP."},
+      {"Q", "Quick settings for the current film."},
+      {"PLAY", "Your photos. Swipe to browse — Q opens the grid."},
+      {"MEMO", "Tap: film details. Hold: compare the unstyled view."},
+      {"DISP", "DISP toggles info · DRIVE sets timer & brackets."}
+    };
+    final RectF[] hits = {
+      new RectF(10, 6, 110, 38),
+      new RectF(274, 3, 316, 43),
+      new RectF(144, 157, 176, 189),
+      new RectF(190, 158, 222, 188),
+      new RectF(226, 158, 274, 188),
+      new RectF(278, 158, 316, 188),
+      new RectF(14, 158, 56, 188)
+    };
+    final float[] dotX = {100, 270, 146, 192, 228, 280, 16};
+    final float[] dotY = {12, 8, 160, 160, 160, 160, 160};
+    View diagram =
+        new View(this) {
+          final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+          final Paint t = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+          @Override
+          protected void onDraw(Canvas c) {
+            float w = getWidth(), h = getHeight();
+            float s = Math.min(w / 320f, h / 196f);
+            c.save();
+            c.translate((w - 320f * s) / 2f, (h - 196f * s) / 2f);
+            c.scale(s, s);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xff1a1b18);
+            c.drawRoundRect(0, 0, 320, 196, 16, 16, p);
+            p.setColor(0xff16171a);
+            c.drawRect(0, 0, 320, 46, p);
+            p.setColor(0xff282a25);
+            p.setStrokeWidth(1.5f);
+            p.setStyle(Paint.Style.STROKE);
+            c.drawLine(0, 46, 320, 46, p);
+            c.drawRoundRect(0.75f, 0.75f, 319.25f, 195.25f, 16, 16, p);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xff22242a);
+            c.drawRoundRect(10, 8, 110, 36, 6, 6, p);
+            c.drawRoundRect(124, 8, 208, 36, 6, 6, p);
+            t.setTextAlign(Paint.Align.CENTER);
+            t.setColor(0xffd8d5cc);
+            t.setTextSize(11);
+            t.setFakeBoldText(true);
+            c.drawText("DAY  CST", 60, 27, t);
+            c.drawText("EV", 166, 27, t);
+            t.setFakeBoldText(false);
+            p.setColor(0xffc9c6bd);
+            c.drawCircle(294, 23, 18, p);
+            p.setColor(0xff8f8d84);
+            c.drawCircle(294, 23, 12, p);
+            p.setColor(0xff1d2733);
+            c.drawRoundRect(12, 52, 308, 150, 8, 8, p);
+            c.save();
+            c.clipRoundRect(12, 52, 308, 150, 8, 8);
+            p.setColor(0x44f7e9c8);
+            c.drawCircle(250, 84, 22, p);
+            p.setColor(0xff0e1217);
+            android.graphics.Path hill = new android.graphics.Path();
+            hill.moveTo(12, 150);
+            hill.lineTo(12, 128);
+            hill.lineTo(70, 108);
+            hill.lineTo(130, 130);
+            hill.lineTo(190, 100);
+            hill.lineTo(250, 126);
+            hill.lineTo(308, 110);
+            hill.lineTo(308, 150);
+            hill.close();
+            c.drawPath(hill, p);
+            c.restore();
+            t.setTextAlign(Paint.Align.LEFT);
+            t.setColor(0xe8e5dae8);
+            t.setTextSize(10);
+            c.drawText("P · 1/125", 22, 68, t);
+            c.drawText("DAY · RAW", 22, 142, t);
+            t.setTextAlign(Paint.Align.RIGHT);
+            c.drawText("ISO 400", 296, 68, t);
+            t.setTextAlign(Paint.Align.CENTER);
+            t.setTextSize(9);
+            float[][] btns = {
+              {14, 158, 56, 188},
+              {60, 158, 104, 188},
+              {190, 158, 222, 188},
+              {226, 158, 274, 188},
+              {278, 158, 316, 188}
+            };
+            String[] labels = {"DISP", "DRIVE", "Q", "PLAY", "MEMO"};
+            for (int i = 0; i < btns.length; i++) {
+              p.setStyle(Paint.Style.FILL);
+              p.setColor(0xff212227);
+              c.drawRoundRect(btns[i][0], btns[i][1], btns[i][2], btns[i][3], 7, 7, p);
+              p.setStyle(Paint.Style.STROKE);
+              p.setColor(0xff34363c);
+              p.setStrokeWidth(1);
+              c.drawRoundRect(btns[i][0], btns[i][1], btns[i][2], btns[i][3], 7, 7, p);
+              t.setColor(0xffb9b6ad);
+              c.drawText(labels[i], (btns[i][0] + btns[i][2]) / 2f, 177, t);
+            }
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xff212227);
+            c.drawCircle(160, 173, 16, p);
+            p.setStyle(Paint.Style.STROKE);
+            p.setColor(0xff34363c);
+            c.drawCircle(160, 173, 16, p);
+            p.setStyle(Paint.Style.FILL);
+            t.setColor(0xffd8d5cc);
+            c.drawText("OK", 160, 177, t);
+            for (int i = 0; i < hots.length; i++) {
+              boolean sel = i == onboardingHot;
+              p.setColor(ORANGE);
+              c.drawCircle(dotX[i], dotY[i], sel ? 11 : 9, p);
+              if (sel) {
+                p.setStyle(Paint.Style.STROKE);
+                p.setColor(0xfff3f0e6);
+                p.setStrokeWidth(2);
+                c.drawCircle(dotX[i], dotY[i], 13, p);
+                p.setStyle(Paint.Style.FILL);
+              }
+              t.setColor(0xffffffff);
+              t.setTextSize(sel ? 11 : 10);
+              c.drawText(String.valueOf(i + 1), dotX[i], dotY[i] + 3.5f, t);
+            }
+            c.restore();
+          }
+
+          @Override
+          public boolean onTouchEvent(MotionEvent e) {
+            if (e.getActionMasked() != MotionEvent.ACTION_UP) return true;
+            float w = getWidth(), h = getHeight();
+            float s = Math.min(w / 320f, h / 196f);
+            float dx = (e.getX() - (w - 320f * s) / 2f) / s;
+            float dy = (e.getY() - (h - 196f * s) / 2f) / s;
+            for (int i = 0; i < hits.length; i++) {
+              if (hits[i].contains(dx, dy)) {
+                if (i != onboardingHot) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                onboardingHot = i;
+                if (onboardingHotName != null) onboardingHotName.setText(hots[i][0]);
+                if (onboardingHotCap != null) onboardingHotCap.setText(hots[i][1]);
+                invalidate();
+                break;
+              }
+            }
+            return true;
+          }
+        };
+    LinearLayout cap = column();
+    cap.setBackground(bg(0xff1a1b18, 12, 0xff282a25, 1));
+    cap.setPadding(dp(14), dp(11), dp(14), dp(11));
+    onboardingHotName = text(hots[onboardingHot][0], 11, ORANGE);
+    onboardingHotName.setLetterSpacing(.1f);
+    onboardingHotName.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+    cap.addView(onboardingHotName, new LinearLayout.LayoutParams(-1, -2));
+    onboardingHotCap = text(hots[onboardingHot][1], 12.5f, 0xfff3f0e6);
+    onboardingHotCap.setLineSpacing(0, 1.35f);
+    LinearLayout.LayoutParams capLp = new LinearLayout.LayoutParams(-1, -2);
+    capLp.topMargin = dp(4);
+    cap.addView(onboardingHotCap, capLp);
+    box.addView(diagram, new LinearLayout.LayoutParams(-1, dp(210)));
+    LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(-1, -2);
+    boxLp.topMargin = dp(12);
+    box.addView(cap, boxLp);
+    return box;
+  }
+
+  /** Step 3 of the tour — a working film drum (drag or tap) plus a peek at the Film Lab. */
+  private View onboardingFilmGuide() {
+    LinearLayout box = column();
+    final int[] drag = {0};
+    View drum =
+        new View(this) {
+          final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+          final Paint t = new Paint(Paint.ANTI_ALIAS_FLAG);
+          private float downX;
+          private boolean moved;
+          private int startFilm;
+
+          @Override
+          protected void onDraw(Canvas c) {
+            float w = getWidth(), h = getHeight();
+            float itemW = dp(76);
+            int sel = onboardingFilm;
+            if (moved && itemW != 0) {
+              sel =
+                  Math.max(
+                      0,
+                      Math.min(
+                          OB_FILM_CODES.length - 1,
+                          Math.round(onboardingFilm - drag[0] / itemW)));
+            }
+            t.setTextAlign(Paint.Align.CENTER);
+            for (int i = 0; i < OB_FILM_CODES.length; i++) {
+              float x = w / 2f + (i - onboardingFilm) * itemW + drag[0];
+              if (x < -itemW || x > w + itemW) continue;
+              boolean mid = i == sel;
+              t.setFakeBoldText(mid);
+              t.setTextSize(mid ? dp(20) : dp(15));
+              t.setColor(mid ? (OB_FILM_RAW[i] ? ORANGE : 0xfff3f0e6) : 0xff57564f);
+              c.drawText(OB_FILM_CODES[i], x, h / 2f + dp(5), t);
+            }
+            t.setFakeBoldText(false);
+            p.setStyle(Paint.Style.STROKE);
+            p.setColor(0xff3d3f39);
+            p.setStrokeWidth(2);
+            c.drawRoundRect(w / 2f - dp(40), dp(8), w / 2f + dp(40), h - dp(8), dp(10), dp(10), p);
+          }
+
+          @Override
+          public boolean onTouchEvent(MotionEvent e) {
+            float itemW = dp(76);
+            switch (e.getActionMasked()) {
+              case MotionEvent.ACTION_DOWN:
+                downX = e.getX();
+                moved = false;
+                startFilm = onboardingFilm;
+                drag[0] = 0;
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                return true;
+              case MotionEvent.ACTION_MOVE:
+                if (Math.abs(e.getX() - downX) > dp(6)) moved = true;
+                if (moved) {
+                  float raw = e.getX() - downX;
+                  float min = -(OB_FILM_CODES.length - 1) * itemW;
+                  if (raw > 0) raw *= .35f;
+                  else if (raw < min) raw = min + (raw - min) * .35f;
+                  drag[0] = raw;
+                  invalidate();
+                }
+                return true;
+              case MotionEvent.ACTION_UP:
+              case MotionEvent.ACTION_CANCEL:
+                if (!moved) {
+                  int next = startFilm + (e.getX() < getWidth() / 2f ? -1 : 1);
+                  onboardingFilm = Math.max(0, Math.min(OB_FILM_CODES.length - 1, next));
+                } else {
+                  int steps = Math.round(-drag[0] / itemW);
+                  onboardingFilm =
+                      Math.max(0, Math.min(OB_FILM_CODES.length - 1, startFilm + steps));
+                }
+                drag[0] = 0;
+                if (onboardingFilm != startFilm)
+                  performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                updateOnboardingFilmToast();
+                invalidate();
+                return true;
+            }
+            return super.onTouchEvent(e);
+          }
+        };
+    box.addView(drum, new LinearLayout.LayoutParams(-1, dp(74)));
+
+    LinearLayout toast = row();
+    toast.setBackground(bg(0xff1a1b18, 12, 0xff282a25, 1));
+    toast.setPadding(dp(13), dp(11), dp(13), dp(11));
+    toast.setGravity(Gravity.CENTER_VERTICAL);
+    onboardingFilmSwatch = new View(this);
+    toast.addView(onboardingFilmSwatch, size(34, 34));
+    LinearLayout meta = column();
+    onboardingFilmName = text(OB_FILM_NAMES[onboardingFilm], 13.5f, 0xfff3f0e6);
+    onboardingFilmName.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+    onboardingFilmName.setLetterSpacing(.06f);
+    meta.addView(onboardingFilmName, new LinearLayout.LayoutParams(-1, -2));
+    onboardingFilmSub = text(OB_FILM_SUBS[onboardingFilm], 11.5f, 0xff8e8c83);
+    LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(-1, -2);
+    subLp.topMargin = dp(2);
+    meta.addView(onboardingFilmSub, subLp);
+    LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(0, -2, 1);
+    metaLp.leftMargin = dp(11);
+    toast.addView(meta, metaLp);
+    onboardingFilmChip = text(OB_FILM_RAW[onboardingFilm] ? "RAW" : "ISP", 9, ORANGE);
+    onboardingFilmChip.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+    onboardingFilmChip.setLetterSpacing(.1f);
+    onboardingFilmChip.setBackground(bg(0x00000000, 999, ORANGE, 1));
+    onboardingFilmChip.setPadding(dp(7), dp(3), dp(7), dp(3));
+    toast.addView(onboardingFilmChip, new LinearLayout.LayoutParams(-2, -2));
+    LinearLayout.LayoutParams toastLp = new LinearLayout.LayoutParams(-1, -2);
+    toastLp.topMargin = dp(10);
+    box.addView(toast, toastLp);
+    updateOnboardingFilmToast();
+
+    LinearLayout fine = row();
+    fine.setBackground(bg(0xff1a1b18, 12, 0xff282a25, 1));
+    fine.setPadding(dp(13), dp(11), dp(13), dp(11));
+    fine.setGravity(Gravity.CENTER_VERTICAL);
+    LinearLayout ft = column();
+    TextView ftl = text("FINE-TUNE IT", 10.5f, ORANGE);
+    ftl.setLetterSpacing(.1f);
+    ftl.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+    ft.addView(ftl, new LinearLayout.LayoutParams(-1, -2));
+    TextView ftt =
+        text("OK → I.Q. → FILMS & TUNING: swipe film cards, drag Film strength to taste.", 12, 0xff8e8c83);
+    ftt.setLineSpacing(0, 1.4f);
+    LinearLayout.LayoutParams fttLp = new LinearLayout.LayoutParams(-1, -2);
+    fttLp.topMargin = dp(3);
+    ft.addView(ftt, fttLp);
+    fine.addView(ft, new LinearLayout.LayoutParams(0, -2, 1));
+    TextView peek = button("Peek Film Lab", 12, () -> showFilmLab());
+    peek.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+    peek.setBackground(bg(0xfff3f0e6, 999, 0, 0));
+    peek.setTextColor(0xff14150f);
+    peek.setPadding(dp(14), dp(10), dp(14), dp(10));
+    peek.setMinHeight(0);
+    fine.addView(peek, new LinearLayout.LayoutParams(-2, -2));
+    LinearLayout.LayoutParams fineLp = new LinearLayout.LayoutParams(-1, -2);
+    fineLp.topMargin = dp(10);
+    box.addView(fine, fineLp);
+
+    TextView hint = text("drag the drum · or tap left / right halves", 11, 0xff6b6a63);
+    hint.setGravity(Gravity.CENTER);
+    LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(-1, -2);
+    hintLp.topMargin = dp(9);
+    box.addView(hint, hintLp);
+    return box;
+  }
+
+  /** Keeps the film step's toast row in step with the drum. */
+  private void updateOnboardingFilmToast() {
+    if (onboardingFilmName != null) onboardingFilmName.setText(OB_FILM_NAMES[onboardingFilm]);
+    if (onboardingFilmSub != null) onboardingFilmSub.setText(OB_FILM_SUBS[onboardingFilm]);
+    boolean raw = OB_FILM_RAW[onboardingFilm];
+    if (onboardingFilmChip != null) {
+      onboardingFilmChip.setText(raw ? "RAW" : "ISP");
+      onboardingFilmChip.setTextColor(raw ? ORANGE : 0xff8e8c83);
+      onboardingFilmChip.setBackground(bg(0x00000000, 999, raw ? ORANGE : 0xff3a3c36, 1));
+    }
+    if (onboardingFilmSwatch != null)
+      onboardingFilmSwatch.setBackground(bg(raw ? 0xff1f6f4a : 0xffe2622f, 8, 0, 0));
+  }
+
+  /** Step 4 of the tour — PLAY → grid → gallery swipe in three tappable panels. */
+  private View onboardingPhotosGuide() {
+    LinearLayout box = column();
+    final String[][] caps = {
+      {"SWIPE TO BROWSE", "Playback is swipe-based. Q jumps to the grid of all your photos."},
+      {"THE GRID", "Long-press a photo to enter select mode — share & delete in batches."},
+      {
+        "GALLERY SWIPE",
+        "Tap any photo to open it — then swipe left/right between photos. No black flash."
+      }
+    };
+    View story =
+        new View(this) {
+          final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+          final Paint t = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+          @Override
+          protected void onDraw(Canvas c) {
+            float w = getWidth(), h = getHeight();
+            float s = Math.min(w / 300f, h / 126f);
+            c.save();
+            c.translate((w - 300f * s) / 2f, (h - 126f * s) / 2f);
+            c.scale(s, s);
+            String[] labs = {"PLAY", "Q", "TAP"};
+            for (int i = 0; i < 3; i++) {
+              float x = i * 103f;
+              boolean sel = i == onboardingPanel;
+              p.setStyle(Paint.Style.FILL);
+              p.setColor(0xff1a1b18);
+              c.drawRoundRect(x, 0, x + 94, 110, 12, 12, p);
+              p.setStyle(Paint.Style.STROKE);
+              p.setStrokeWidth(sel ? 2.5f : 1.5f);
+              p.setColor(sel ? ORANGE : 0xff282a25);
+              c.drawRoundRect(x, 0, x + 94, 110, 12, 12, p);
+              p.setStyle(Paint.Style.FILL);
+              p.setColor(0xff0d0e0c);
+              c.drawRoundRect(x + 7, 7, x + 87, 80, 7, 7, p);
+              if (i == 0) {
+                p.setColor(0xff2a3340);
+                c.drawRoundRect(x + 9, 9, x + 85, 78, 6, 6, p);
+                p.setColor(0xff0e1217);
+                android.graphics.Path hill = new android.graphics.Path();
+                hill.moveTo(x + 9, 78);
+                hill.lineTo(x + 9, 60);
+                hill.lineTo(x + 30, 48);
+                hill.lineTo(x + 50, 62);
+                hill.lineTo(x + 70, 44);
+                hill.lineTo(x + 85, 56);
+                hill.lineTo(x + 85, 78);
+                hill.close();
+                c.drawPath(hill, p);
+                for (int f = 0; f < 5; f++) {
+                  p.setColor(f == 2 ? ORANGE : 0xff2b2d33);
+                  c.drawRoundRect(x + 14 + f * 14, 64, x + 26 + f * 14, 76, 3, 3, p);
+                }
+              } else if (i == 1) {
+                for (int gy = 0; gy < 3; gy++) {
+                  for (int gx = 0; gx < 3; gx++) {
+                    p.setColor(0xff39424e);
+                    c.drawRoundRect(
+                        x + 14 + gx * 22, 14 + gy * 22, x + 32 + gx * 22, 32 + gy * 22, 4, 4, p);
+                  }
+                }
+              } else {
+                p.setColor(0xff2a3340);
+                c.drawRoundRect(x + 9, 9, x + 85, 78, 6, 6, p);
+                t.setTextAlign(Paint.Align.CENTER);
+                t.setColor(0xffffffff);
+                t.setTextSize(16);
+                t.setFakeBoldText(true);
+                c.drawText("‹", x + 20, 48, t);
+                c.drawText("›", x + 74, 48, t);
+                t.setFakeBoldText(false);
+              }
+              p.setColor(ORANGE);
+              c.drawCircle(x + 14, 14, 8, p);
+              t.setTextAlign(Paint.Align.CENTER);
+              t.setColor(0xffffffff);
+              t.setTextSize(9);
+              c.drawText(String.valueOf(i + 1), x + 14, 17.5f, t);
+              t.setColor(sel ? 0xfff3f0e6 : 0xff8e8c83);
+              t.setTextSize(10);
+              t.setFakeBoldText(true);
+              c.drawText(labs[i], x + 47, 101, t);
+              t.setFakeBoldText(false);
+            }
+            c.restore();
+          }
+
+          @Override
+          public boolean onTouchEvent(MotionEvent e) {
+            if (e.getActionMasked() != MotionEvent.ACTION_UP) return true;
+            float w = getWidth(), h = getHeight();
+            float s = Math.min(w / 300f, h / 126f);
+            float dx = (e.getX() - (w - 300f * s) / 2f) / s;
+            int i = Math.max(0, Math.min(2, (int) (dx / 103f)));
+            if (i != onboardingPanel) {
+              onboardingPanel = i;
+              performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+              if (onboardingPanelName != null) onboardingPanelName.setText(caps[i][0]);
+              if (onboardingPanelCap != null) onboardingPanelCap.setText(caps[i][1]);
+              invalidate();
+            }
+            return true;
+          }
+        };
+    box.addView(story, new LinearLayout.LayoutParams(-1, dp(134)));
+    LinearLayout cap = column();
+    cap.setBackground(bg(0xff1a1b18, 12, 0xff282a25, 1));
+    cap.setPadding(dp(14), dp(11), dp(14), dp(11));
+    onboardingPanelName = text(caps[onboardingPanel][0], 11, ORANGE);
+    onboardingPanelName.setLetterSpacing(.1f);
+    onboardingPanelName.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+    cap.addView(onboardingPanelName, new LinearLayout.LayoutParams(-1, -2));
+    onboardingPanelCap = text(caps[onboardingPanel][1], 12.5f, 0xfff3f0e6);
+    onboardingPanelCap.setLineSpacing(0, 1.35f);
+    LinearLayout.LayoutParams capLp = new LinearLayout.LayoutParams(-1, -2);
+    capLp.topMargin = dp(4);
+    cap.addView(onboardingPanelCap, capLp);
+    LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(-1, -2);
+    boxLp.topMargin = dp(12);
+    box.addView(cap, boxLp);
+    return box;
+  }
+
+
   private void showGallery() {
     galleryStamp++;
     if (busy) {
       message("Still saving your moment…");
       return;
+    }
+    if (preferences.getBoolean("hintGallery", true)) {
+      preferences.edit().putBoolean("hintGallery", false).apply();
+      message("Swipe left or right between photos · long-press to select & delete");
     }
     java.util.List<PhotoStore.Photo> photos = store.list();
     galleryList.clear();
@@ -7595,7 +8135,7 @@ public final class MainActivity extends ComponentActivity
         }, true));
         items.add(new Item("INTRO GUIDE", () -> "OPEN ›", d -> {
           closeOverlays();
-          showOnboarding(0);
+          showOnboarding(preferences.getBoolean("onboardingDone", false) ? 2 : 0);
         }, true));
         items.add(new Item("DIAGNOSTICS", () -> "›", d -> {
           closeOverlays();
@@ -7776,6 +8316,10 @@ public final class MainActivity extends ComponentActivity
                 mode = "play";
                 syncWindowColorMode();
                 back.showOverlay(buildPlayback());
+                if (preferences.getBoolean("hintPlay", true)) {
+                  preferences.edit().putBoolean("hintPlay", false).apply();
+                  back.toast("SWIPE LEFT OR RIGHT TO BROWSE", "Q opens your grid of photos");
+                }
                 showPlayed();
               });
         });

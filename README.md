@@ -73,7 +73,8 @@ Every exposure saves a machine-readable **JSON receipt** documenting what was re
 ### Android (`Grain-v*.apk`)
 1. Open the [**latest release**](https://github.com/astanabesta/Grain/releases/latest), download **`Grain-v*.apk`**, and install it.
 2. Grant **Camera** permission on first launch (the only runtime permission Grain requests).
-3. Follow the 4-step **Intro Guide** (replayable anytime via `MENU → SET UP → INTRO GUIDE`).
+3. Follow the 7-step **Intro Guide** — it now includes a camera-back tour, a hands-on film
+   dial, and a photos walkthrough (replayable anytime via `MENU → SET UP → INTRO GUIDE`).
 
 ### iPhone / iOS (`Grain-iOS-v*.ipa` · Free Sideload)
 1. Download **`Grain-iOS-v*.ipa`** from the [**latest release**](https://github.com/astanabesta/Grain/releases/latest).
