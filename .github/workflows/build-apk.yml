@@ -13,7 +13,7 @@ concurrency:
 jobs:
   android:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-java@v5
@@ -69,7 +69,18 @@ jobs:
         with:
           path: ~/grain-signing/grain.keystore
           key: grain-signing-v2-${{ github.repository_id }}
+      - name: Restore Robolectric android-all jars
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          # bump this key together with the versions in the prefetch step below
+          key: robolectric-android-all-v1-13-9030017-i7-14-10818077-i7
       - name: Prefetch Robolectric android-all jars (mirrors, retried)
+        # Best effort only. Whatever is still missing afterwards is downloaded by the
+        # test JVM itself (robolectric.dependency.repo.url in app/build.gradle), so a
+        # slow mirror must never be able to eat the whole job.
+        continue-on-error: true
+        timeout-minutes: 8
         shell: bash
         run: |
           set -uo pipefail
@@ -120,6 +131,17 @@ jobs:
               echo "have $f ($(stat -c %s "$m2/$ver/$f") bytes)"
             done
           done
+      - name: Drop partial Robolectric downloads
+        if: always()
+        shell: bash
+        run: rm -f ~/.m2/repository/org/robolectric/android-all-instrumented/*/*.part
+      - name: Save Robolectric android-all jars
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-android-all-v1-13-9030017-i7-14-10818077-i7
       - name: Unit tests, lint, and installable release APK
         shell: bash
         env:
