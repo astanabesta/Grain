@@ -2,7 +2,7 @@
 
 ## Product / platform
 
-Separate Android application `dev.grain.photo`, targeting the user's Redmi Note 13 Pro Plus. Native Java + Camera2; no Flutter, React Native, WebView camera, backend, microphone, or runtime network access. The programmatic UI follows the cream/olive/orange Grain prototype. The original self-contained HTML is included under `design/` as a reference, not as the production camera.
+Separate Android application `dev.grain.photo`, targeting the user's Redmi Note 13 Pro Plus. Native Java + Camera2; no Flutter, React Native, WebView camera, backend, or runtime network access. The microphone permission (`RECORD_AUDIO`) is requested only for video clips, and only the first time one is started. The programmatic UI follows the cream/olive/orange Grain prototype. The original self-contained HTML is included under `design/` as a reference, not as the production camera.
 
 The decision to use native Java keeps the new repo small, reuses the relevant architecture of the user's Java Camera2 engine, avoids importing an entire video recorder, and reduces CI setup. The existing Zircon app is not modified or required at runtime.
 
@@ -20,6 +20,26 @@ The decision to use native Java keeps the new repo small, reuses the relevant ar
 10. User chooses whether to export/share via MediaStore; photos otherwise stay private.
 
 Only one capture/save is allowed at a time. This intentionally avoids unbounded JPEG queues on an untested phone. Burst and zero-shutter-lag are not implemented.
+
+## Video mode (Android)
+
+`DRIVE → VIDEO` records a clip instead of a photo. There is no second rendering path: the GPU
+viewfinder (`LivePreviewRenderer`) opens a second EGL output on the encoder's input surface and
+draws the same scene — same 3D LUT, same destination quad, same zoom — into it, so the film look is
+baked into every frame. `VideoRecorder` owns the encoders (MediaCodec H.264 or HEVC for picture,
+AAC for the microphone) and one MediaMuxer; `VideoClock` stamps both tracks on the clock of the
+first picture frame. `VideoSettings` holds the thirteen rows of the `VIDEO` menu tab and the frame
+geometry; it is pure Java and unit-tested.
+
+- A clip stops and saves itself at the clip limit (5:00 by default). The film dial, drive, quality,
+  camera, aspect ratio, rotation, `Q` and the blackout viewfinder are locked while it records.
+- Without `RECORD_AUDIO`, or with the microphone unavailable, the clip is recorded silently and
+  tagged `MUTED`; nothing is lost.
+- If the phone has no HEVC encoder the clip falls back to H.264, and if it refuses 4K it falls back
+  to 1080p. Both are stated in the receipt.
+- `PhotoStore.saveClip` stages the MP4, extracts a poster frame and commits `clip.mp4`,
+  `photo.jpg` and `receipt.json` by rename, exactly like a photo. Export goes to `Movies/Grain`.
+- The iOS build does not record video.
 
 ## Critical meanings
 
@@ -59,6 +79,9 @@ Compatibility mode explicitly omits problematic custom tone/edge/noise requests 
 - `GrainCamera`: session/lifecycle, public capability negotiation, capture-time ISP requests, timestamp pairing and receipts.
 - `Recipe` / `CurveMath`: versioned experimental settings and monotonic RGB responses.
 - `Framing`: pure crop/preview/focus geometry.
-- `PhotoStore`: file staging/commit, EXIF, crop only, private gallery, MediaStore export, trash.
+- `PhotoStore`: file staging/commit, EXIF, crop only, private gallery, MediaStore export, trash, clip commit.
+- `VideoSettings` / `VideoClock`: video menu rows, frame geometry and clip timestamps (pure Java).
+- `VideoRecorder`: MediaCodec picture + AAC sound, MediaMuxer, clip limit.
+- `LivePreviewRenderer`: GPU viewfinder; its second EGL output feeds the video encoder.
 
 No SDK, Gradle distribution or Flutter runtime is committed. GitHub Actions is the authority for Android resource linking, Java/Android compilation, lint, and APK packaging. Local syntax/math checks are not equivalent to a successful Android build.

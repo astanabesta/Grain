@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.BitmapRegionDecoder;
 import android.graphics.Matrix;
 import android.graphics.Rect;
+import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Environment;
 import android.provider.MediaStore;
@@ -23,20 +24,41 @@ public final class PhotoStore {
     public final File image, original, receipt;
     /** RAW recipes only: the sensor DNG and the phone's own JPEG of the same exposure. */
     public final File dng, phoneJpeg;
+    /** Video only: the clip itself. {@link #image} is then a poster frame for the gallery. */
+    public final File video;
     public final JSONObject metadata;
 
-    Photo(String id, File image, File original, File receipt, File dng, File phoneJpeg, JSONObject metadata) {
+    Photo(
+        String id,
+        File image,
+        File original,
+        File receipt,
+        File dng,
+        File phoneJpeg,
+        File video,
+        JSONObject metadata) {
       this.id = id;
       this.image = image;
       this.original = original;
       this.receipt = receipt;
       this.dng = dng;
       this.phoneJpeg = phoneJpeg;
+      this.video = video;
       this.metadata = metadata;
     }
 
     public boolean raw() {
       return metadata.optBoolean("raw", false);
+    }
+
+    /** True for a recorded clip. */
+    public boolean isVideo() {
+      return video != null;
+    }
+
+    /** Clip length in seconds (0 for photos). */
+    public long durationSeconds() {
+      return Math.max(0, (metadata.optLong("durationMs", 0) + 500) / 1000);
     }
   }
 
@@ -333,6 +355,75 @@ public final class PhotoStore {
   }
 
   /**
+   * Stores a finished clip in the private roll: the MP4 itself, a poster frame so the gallery and
+   * the playback pager can show it like any other item, and the receipt. The clip file is moved in
+   * (not copied) when the file system allows it.
+   */
+  public Photo saveClip(File mp4, JSONObject metadata) throws Exception {
+    if (mp4 == null || !mp4.isFile() || mp4.length() == 0) throw new IOException("No clip to save");
+    String id = System.currentTimeMillis() + "-" + UUID.randomUUID().toString().substring(0, 8);
+    File staging = new File(root, "." + id);
+    if (!staging.mkdir()) throw new IOException("Cannot start clip save");
+    try {
+      File target = new File(staging, "clip.mp4");
+      if (!mp4.renameTo(target)) {
+        copy(mp4, target);
+        if (!mp4.delete() && mp4.exists()) android.util.Log.w("Grain", "Temp clip kept");
+      }
+      Bitmap poster = poster(target, metadata.optInt("width", 0), metadata.optInt("height", 0));
+      try {
+        try (FileOutputStream out = new FileOutputStream(new File(staging, "photo.jpg"))) {
+          if (!poster.compress(Bitmap.CompressFormat.JPEG, 90, out))
+            throw new IOException("Poster frame could not be written");
+          out.getFD().sync();
+        }
+      } finally {
+        poster.recycle();
+      }
+      metadata.put("id", id).put("video", true).put("savedAt", System.currentTimeMillis());
+      File receipt = new File(staging, "receipt.json");
+      try (FileOutputStream out = new FileOutputStream(receipt)) {
+        out.write(metadata.toString(2).getBytes(StandardCharsets.UTF_8));
+        out.getFD().sync();
+      }
+      File complete = new File(root, id);
+      if (!staging.renameTo(complete)) throw new IOException("Cannot commit clip");
+      return read(complete);
+    } catch (Throwable error) {
+      deleteTree(staging);
+      if (error instanceof Exception) throw (Exception) error;
+      throw new IOException(error);
+    }
+  }
+
+  /** The first frame of a clip, scaled for the gallery; a black card when it cannot be read. */
+  private static Bitmap poster(File mp4, int width, int height) {
+    MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+    Bitmap frame = null;
+    try {
+      retriever.setDataSource(mp4.getPath());
+      frame = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+    } catch (Throwable ignored) {
+      // unreadable clip: fall through to the black card
+    } finally {
+      try {
+        retriever.release();
+      } catch (Throwable ignored) {
+      }
+    }
+    if (frame == null)
+      return Bitmap.createBitmap(Math.max(2, width), Math.max(2, height), Bitmap.Config.ARGB_8888);
+    int longSide = Math.max(frame.getWidth(), frame.getHeight());
+    if (longSide <= 720) return frame;
+    float scale = 720f / longSide;
+    Bitmap small =
+        Bitmap.createScaledBitmap(
+            frame, Math.max(1, Math.round(frame.getWidth() * scale)), Math.max(1, Math.round(frame.getHeight() * scale)), true);
+    if (small != frame) frame.recycle();
+    return small;
+  }
+
+  /**
    * Adds a clockwise rotation (0, 90, 180 or 270 degrees: the phone held sideways or upside down)
    * to a JPEG's EXIF orientation in place. Pixels are not touched; mirrored values are left alone.
    */
@@ -433,7 +524,9 @@ public final class PhotoStore {
 
   private Photo read(File dir) throws Exception {
     File receipt = new File(dir, "receipt.json"), image = new File(dir, "photo.jpg");
-    if (!image.exists() || !receipt.exists()) throw new IOException("Incomplete photo");
+    File clip = new File(dir, "clip.mp4");
+    boolean video = clip.isFile();
+    if (!receipt.exists() || !(video || image.exists())) throw new IOException("Incomplete photo");
     String text;
     try (InputStream in = new FileInputStream(receipt)) {
       ByteArrayOutputStream bytes = new ByteArrayOutputStream();
@@ -446,15 +539,17 @@ public final class PhotoStore {
     File dng = new File(dir, "sensor.dng"), phone = new File(dir, "phone-isp.jpg");
     return new Photo(
         dir.getName(),
-        image,
+        image.exists() ? image : null,
         original.exists() ? original : null,
         receipt,
         dng.isFile() ? dng : null,
         phone.isFile() ? phone : null,
+        video ? clip : null,
         new JSONObject(text));
   }
 
   public Bitmap thumbnail(File file, int max) {
+    if (file == null || !file.isFile()) return null;
     BitmapFactory.Options o = new BitmapFactory.Options();
     o.inJustDecodeBounds = true;
     BitmapFactory.decodeFile(file.getPath(), o);
@@ -546,18 +641,35 @@ public final class PhotoStore {
   }
 
   public static String exportFileName(Photo photo, boolean full) {
+    if (photo.isVideo()) return exportBaseName(photo) + ".mp4";
     return exportBaseName(photo) + (full ? "_full" : "") + ".jpg";
   }
 
   public Uri export(Photo photo, boolean full) throws Exception {
-    File source = full && photo.original != null ? photo.original : photo.image;
+    boolean video = photo.isVideo();
+    File source = video ? photo.video : full && photo.original != null ? photo.original : photo.image;
+    if (source == null) throw new IOException("Nothing to export");
     String name = exportFileName(photo, full);
     ContentValues v = new ContentValues();
-    v.put(MediaStore.Images.Media.DISPLAY_NAME, name);
-    v.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
-    v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Grain");
-    v.put(MediaStore.Images.Media.IS_PENDING, 1);
-    Uri uri = context.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+    if (video) {
+      v.put(MediaStore.Video.Media.DISPLAY_NAME, name);
+      v.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
+      v.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Grain");
+      v.put(MediaStore.Video.Media.IS_PENDING, 1);
+    } else {
+      v.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+      v.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+      v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Grain");
+      v.put(MediaStore.Images.Media.IS_PENDING, 1);
+    }
+    Uri uri =
+        context
+            .getContentResolver()
+            .insert(
+                video
+                    ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    : MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                v);
     if (uri == null) throw new IOException("Cannot create gallery file");
     try {
       try (InputStream in = new FileInputStream(source);
@@ -568,7 +680,7 @@ public final class PhotoStore {
         while ((n = in.read(b)) != -1) out.write(b, 0, n);
       }
       ContentValues ready = new ContentValues();
-      ready.put(MediaStore.Images.Media.IS_PENDING, 0);
+      ready.put(MediaStore.MediaColumns.IS_PENDING, 0);
       context.getContentResolver().update(uri, ready, null, null);
       return uri;
     } catch (Exception error) {

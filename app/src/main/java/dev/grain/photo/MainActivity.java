@@ -11,6 +11,7 @@ import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.hardware.camera2.CaptureRequest;
 import android.media.MediaActionSound;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
@@ -167,6 +168,20 @@ public final class MainActivity extends ComponentActivity
   private VelocityTracker playVel;
   private android.animation.ValueAnimator playSettle;
   private HorizontalScrollView playStripScroll;
+  /** Clip playback in the camera-back pager: the player, its scrub bar and the hint line. */
+  private VideoView playVideo;
+  private SeekBar playSeek;
+  private TextView playHint;
+  private boolean playSeekDragging;
+  private final Runnable playSeekTick = this::tickPlaySeek;
+
+  private void tickPlaySeek() {
+    if (playVideo == null || playSeek == null) return;
+    if (playVideo.isPlaying() && !playSeekDragging) playSeek.setProgress(playVideo.getCurrentPosition());
+    if ("play".equals(mode)) main.postDelayed(playSeekTick, 250);
+  }
+  /** Clip playback in the photos panel's detail page. */
+  private VideoView detailVideo;
   private LinearLayout playStrip;
   private int playStripAnchor = -1;
   private volatile int playStripStamp;
@@ -198,7 +213,8 @@ public final class MainActivity extends ComponentActivity
       DRIVE_HIRES_48 = DriveModes.DRIVE_HIRES_48,
       DRIVE_HIRES_112 = DriveModes.DRIVE_HIRES_112,
       DRIVE_MERGE_DETAIL = DriveModes.DRIVE_MERGE_DETAIL,
-      DRIVE_MERGE_PANO = DriveModes.DRIVE_MERGE_PANO;
+      DRIVE_MERGE_PANO = DriveModes.DRIVE_MERGE_PANO,
+      DRIVE_VIDEO = DriveModes.DRIVE_VIDEO;
 
   static final String[] DRIVES = DriveModes.DRIVES;
   private static final String[] VIEW_MODES = {"EYE SENSOR", "EVF ONLY", "LCD ONLY"};
@@ -322,6 +338,30 @@ public final class MainActivity extends ComponentActivity
   private LinearLayout snackbar;
   private Runnable purgeTask;
   private String page = "camera";
+
+  // ── video mode ──
+  /** The VIDEO menu tab: thirteen rows, saved with the other preferences. */
+  private final VideoSettings video = new VideoSettings();
+  /** The recorder while a clip is running or being written to its file; null otherwise. */
+  private volatile VideoRecorder recorder;
+  private boolean recStopping, recSound, recHitLimit;
+  private long recStartMs;
+  /** RECORD_AUDIO has been asked for once (a second ask would be a silent no-op). */
+  private boolean micAsked;
+  /** The preview stream the camera was last asked for, so it is only reopened when it must change. */
+  private int previewEdge = 1920;
+  private double previewAspect;
+  /** The preview stream the camera has open differs from the one the settings ask for. */
+  private boolean previewStale;
+  /** The largest preview stream this phone's camera has accepted (4K until it says otherwise). */
+  private int previewCap = 3840;
+
+  private int previewSettleTries;
+  /** The settings and film the current clip was started with (they cannot change mid-clip). */
+  private Map<String, String> recSettings;
+  private String recFilm = "", recRatio = "";
+  private final Runnable recTick = this::tickRecording;
+  private final Runnable previewSettle = this::settlePreviewRequest;
 
   boolean startupFailed;
 
@@ -495,6 +535,7 @@ public final class MainActivity extends ComponentActivity
     try {
       glView = new GLSurfaceView(this);
       glView.setEGLContextClientVersion(3);
+      glView.setEGLConfigChooser(new LivePreviewRenderer.RecordableChooser());
       previewRenderer =
           new LivePreviewRenderer(
               glView,
@@ -536,6 +577,17 @@ public final class MainActivity extends ComponentActivity
                 @Override
                 public void glFailed(Throwable error) {
                   runOnUiThread(() -> handleGlFailure(error));
+                }
+
+                @Override
+                public void videoFrame(long frameNanos) {
+                  VideoRecorder rec = recorder;
+                  if (rec != null) rec.onVideoFrame(frameNanos);
+                }
+
+                @Override
+                public void videoFailed(Throwable error) {
+                  runOnUiThread(() -> videoSurfaceFailed(error));
                 }
               });
       glView.setRenderer(previewRenderer);
@@ -601,9 +653,12 @@ public final class MainActivity extends ComponentActivity
     camera.setAfLock(afLock);
     camera.setFocusMode(focusMode);
     camera.setFocusFraction(mfStep / (float) MF_STEPS);
+    syncVideoCamera(false);
     sound = new MediaActionSound();
     sound.load(MediaActionSound.SHUTTER_CLICK);
     sound.load(MediaActionSound.FOCUS_COMPLETE);
+    sound.load(MediaActionSound.START_VIDEO_RECORDING);
+    sound.load(MediaActionSound.STOP_VIDEO_RECORDING);
     orientationListener =
         new OrientationEventListener(this) {
           int last = -1;
@@ -782,14 +837,14 @@ public final class MainActivity extends ComponentActivity
             if (back == null) return;
             back.state.status = text.toString();
             back.state.busy = busy;
-            back.lamp.set(busy ? 2 : counting ? 3 : 0);
+            back.lamp.set(busy ? 2 : counting ? 3 : recLampOn() ? 4 : 0);
             back.refresh();
           }
         });
     back.setFinish(finish);
     back.setIsoMode(isoDial);
     back.setFlashMode(flashMode);
-    back.setPhotoRatio(Framing.portraitRatio(ratio));
+    back.setPhotoRatio(pictureRatio());
     root.addOnLayoutChangeListener(
         (v, l, t, r, b, ol, ot, or, ob) -> {
           if (r - l != or - ol || b - t != ob - ot) root.post(() -> applyUiRotation(uiRotation, false));
@@ -834,6 +889,7 @@ public final class MainActivity extends ComponentActivity
    */
   private void applyUiRotation(int degrees, boolean animate) {
     if (ui == null || root.getWidth() == 0) return;
+    if (recorder != null) return; // a clip keeps the orientation it started with
     int deg = autoRotate ? degrees : 0;
     if (deg == 180) deg = uiRotation;
     boolean land = deg == 90 || deg == 270;
@@ -1006,7 +1062,7 @@ public final class MainActivity extends ComponentActivity
 
   private void layoutFrame() {
     if (back == null) return;
-    back.setPhotoRatio(Framing.portraitRatio(ratio));
+    back.setPhotoRatio(pictureRatio());
     back.requestLayout();
     back.post(back::reportPreview);
   }
@@ -1067,7 +1123,7 @@ public final class MainActivity extends ComponentActivity
     back.shutterDial.setIndex(isoDial ? indexOf(isoValues, isoSetting) : indexOf(shutterValues, shutterNs));
     back.setIsoMode(isoDial);
     back.setFlashMode(flashMode);
-    back.setPhotoRatio(Framing.portraitRatio(ratio));
+    back.setPhotoRatio(pictureRatio());
     pushOsd();
     if ("q".equals(mode)) refreshQ();
     if ("menu".equals(mode)) refreshMenu();
@@ -2359,6 +2415,10 @@ public final class MainActivity extends ComponentActivity
   private void takePhoto() {
     dismissCameraTool();
     if (!powerOn) return;
+    if (isVideoDrive()) {
+      toggleRecording();
+      return;
+    }
     if (counting) {
       cancelTimer();
       return;
@@ -2720,7 +2780,20 @@ public final class MainActivity extends ComponentActivity
   }
 
   @Override
+  public void previewDowngraded(int longEdge) {
+    // The camera would not open the 4K video stream with its capture streams: clips use 1080p.
+    previewCap = Math.min(previewCap, longEdge);
+    previewEdge = longEdge;
+    previewAspect = 0;
+    previewStale = false;
+    if (back != null && isVideoDrive())
+      back.toast("4K STREAM UNAVAILABLE", "this phone records video at 1080p");
+    pushOsd();
+  }
+
+  @Override
   public void error(String text) {
+    if (recorder != null) stopRecording(false);
     if (focusBracketPlan != null) {
       focusBracketPlan = null;
       focusBracketStep = 0;
@@ -3421,6 +3494,7 @@ public final class MainActivity extends ComponentActivity
       } else status.setText("Camera permission needed · tap shutter for help");
       return;
     }
+    syncVideoCamera(false); // the stream size is chosen when the camera opens
     camera.open(front, larger);
   }
 
@@ -3449,6 +3523,15 @@ public final class MainActivity extends ComponentActivity
                             Uri.parse("package:" + getPackageName()))))
             .setNegativeButton("Not now", null)
             .show();
+    }
+    if (code == 8) {
+      // Microphone for video. Either way the clip starts: without sound it is tagged MUTED.
+      boolean granted = result.length > 0 && result[0] == PackageManager.PERMISSION_GRANTED;
+      micAsked = true;
+      savePrefs();
+      if (!granted && back != null)
+        back.toast("MICROPHONE OFF", "clips record without sound and are tagged MUTED");
+      if (isVideoDrive() && recorder == null && resumed && ready && !busy) startRecording(granted);
     }
   }
 
@@ -3521,6 +3604,7 @@ public final class MainActivity extends ComponentActivity
       super.onPause();
       return;
     }
+    if (recorder != null) stopRecording(false);
     if (orientationListener != null) orientationListener.disable();
     if (sensors != null) sensors.unregisterListener(pitchListener);
     stopRemote();
@@ -3700,6 +3784,7 @@ public final class MainActivity extends ComponentActivity
 
   private void closePanel() {
     galleryStamp++;
+    stopDetailClip();
     cancelDetailSettle();
     if (detailVel != null) {
       detailVel.recycle();
@@ -5013,6 +5098,18 @@ public final class MainActivity extends ComponentActivity
         FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(dp(23), dp(23), Gravity.TOP | Gravity.END);
         blp.setMargins(dp(7), dp(7), dp(7), dp(7));
         thumbBox.addView(badge, blp);
+        if (photo.isVideo()) {
+          TextView clipTag =
+              text(
+                  "▶ " + VideoClock.mmss(photo.durationSeconds()) + (photo.metadata.optBoolean("muted") ? "  MUTED" : ""),
+                  9,
+                  0xffffffff);
+          clipTag.setBackground(bg(0xcc000000, 6, 0, 0));
+          clipTag.setPadding(dp(7), dp(2), dp(7), dp(2));
+          FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.START);
+          clp.setMargins(dp(7), dp(7), dp(7), dp(7));
+          thumbBox.addView(clipTag, clp);
+        }
         card.addView(thumbBox, new LinearLayout.LayoutParams(-1, dp(180)));
 
         JSONObject r = photo.metadata.optJSONObject("recipe");
@@ -5020,7 +5117,9 @@ public final class MainActivity extends ComponentActivity
             text(
                 (r == null ? "Photo" : r.optString("name"))
                     + " · "
-                    + photo.metadata.optString("ratio"),
+                    + (photo.isVideo()
+                        ? "VIDEO " + photo.metadata.optInt("width") + "×" + photo.metadata.optInt("height")
+                        : photo.metadata.optString("ratio")),
                 10,
                 MUTED),
             new LinearLayout.LayoutParams(-1, dp(29)));
@@ -5058,6 +5157,10 @@ public final class MainActivity extends ComponentActivity
   }
 
   private void showPhoto(PhotoStore.Photo photo) {
+    if (photo.isVideo()) {
+      showClip(photo);
+      return;
+    }
     galleryStamp++;
     galleryIndex = indexOfGallery(photo);
     int delta = detailShownIndex >= 0 ? galleryIndex - detailShownIndex : 0;
@@ -5148,6 +5251,105 @@ public final class MainActivity extends ComponentActivity
         button("View capture receipt", 12, () -> showJson("Capture receipt", photo.metadata)));
     body.addView(button("Delete photo", 11, ORANGE, () -> delete(photo)));
     body.addView(button("‹ Back to photos", 12, this::showGallery));
+  }
+
+  /** A clip in the photos panel: the player with a scrub bar, then the same actions a photo has. */
+  private void showClip(PhotoStore.Photo photo) {
+    galleryStamp++;
+    galleryIndex = indexOfGallery(photo);
+    detailShownIndex = galleryIndex;
+    detailDragX = 0f;
+    cancelDetailSettle();
+    openPanel(
+        "A clip, kept.",
+        VideoClock.mmss(photo.durationSeconds())
+            + " · "
+            + photo.metadata.optInt("width")
+            + " × "
+            + photo.metadata.optInt("height")
+            + (photo.metadata.optBoolean("muted") ? " · MUTED" : ""));
+    page = "detail";
+    LinearLayout body = column();
+    body.setPadding(dp(20), dp(8), dp(20), dp(20));
+    panelScroll.addView(body);
+    final VideoView player = new VideoView(this);
+    detailVideo = player;
+    body.addView(player, new LinearLayout.LayoutParams(-1, dp(420)));
+    final SeekBar seek = styledSlider(1000, 0);
+    body.addView(seek, new LinearLayout.LayoutParams(-1, dp(30)));
+    final boolean[] dragging = {false};
+    final Runnable[] tick = {null};
+    tick[0] =
+        () -> {
+          if (detailVideo != player) return;
+          if (player.isPlaying() && !dragging[0]) seek.setProgress(player.getCurrentPosition());
+          main.postDelayed(tick[0], 250);
+        };
+    player.setOnPreparedListener(
+        mp -> {
+          if (detailVideo != player) return;
+          seek.setMax(Math.max(1, mp.getDuration()));
+          player.start();
+          main.removeCallbacks(tick[0]);
+          main.postDelayed(tick[0], 250);
+        });
+    player.setOnCompletionListener(mp -> seek.setProgress(seek.getMax()));
+    player.setOnErrorListener(
+        (mp, what, extra) -> {
+          message("This clip could not be played on this phone.");
+          return true;
+        });
+    seek.setOnSeekBarChangeListener(
+        new SeekBar.OnSeekBarChangeListener() {
+          @Override
+          public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {}
+
+          @Override
+          public void onStartTrackingTouch(SeekBar bar) {
+            dragging[0] = true;
+          }
+
+          @Override
+          public void onStopTrackingTouch(SeekBar bar) {
+            dragging[0] = false;
+            if (detailVideo == player) player.seekTo(bar.getProgress());
+          }
+        });
+    player.setVideoPath(photo.video.getPath());
+    JSONObject r = photo.metadata.optJSONObject("recipe");
+    TextView name = text(r == null ? "Clip" : r.optString("name"), 27, INK);
+    name.setTypeface(Typeface.SERIF);
+    body.addView(name);
+    body.addView(paragraph("FILE · " + PhotoStore.exportFileName(photo, false)));
+    body.addView(
+        paragraph(
+            photo.metadata.optString("codec")
+                + " · "
+                + photo.metadata.optInt("frameRate", VideoSettings.FRAME_RATE)
+                + " FPS · "
+                + (photo.metadata.optBoolean("muted") ? "MUTED · NO MICROPHONE" : "MICROPHONE")
+                + " · "
+                + (photo.metadata.optLong("sizeBytes", 0) / 1024)
+                + " KB"));
+    TextView save = button("Save clip to device gallery ↓", 13, PAPER, () -> export(photo, false, false));
+    save.setBackground(bg(INK, 8, 0, 0));
+    GrainStyle.leading(save, "download", PAPER, 15);
+    save.setPadding(dp(18), 0, dp(12), 0);
+    body.addView(save, new LinearLayout.LayoutParams(-1, dp(47)));
+    body.addView(button("Share clip", 12, () -> export(photo, false, true)));
+    body.addView(button("View capture receipt", 12, () -> showJson("Capture receipt", photo.metadata)));
+    body.addView(button("Delete clip", 11, ORANGE, () -> delete(photo)));
+    body.addView(button("‹ Back to photos", 12, this::showGallery));
+  }
+
+  private void stopDetailClip() {
+    VideoView player = detailVideo;
+    detailVideo = null;
+    if (player == null) return;
+    try {
+      player.stopPlayback();
+    } catch (Throwable ignored) {
+    }
   }
 
   // ─────────────────── gallery detail swipe pager ───────────────────
@@ -5527,11 +5729,11 @@ public final class MainActivity extends ComponentActivity
                   if (share) {
                     Intent send =
                         new Intent(Intent.ACTION_SEND)
-                            .setType("image/jpeg")
+                            .setType(photo.isVideo() ? "video/mp4" : "image/jpeg")
                             .putExtra(Intent.EXTRA_STREAM, uri)
                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     startActivity(Intent.createChooser(send, "Share this moment"));
-                  } else message("Saved to Pictures/Grain");
+                  } else message(photo.isVideo() ? "Saved to Movies/Grain" : "Saved to Pictures/Grain");
                 });
           } catch (Exception e) {
             runOnUiThread(() -> message("Export failed: " + e.getMessage()));
@@ -5823,6 +6025,16 @@ public final class MainActivity extends ComponentActivity
         Math.max(
             ExposureMath.FLASH_OFF,
             Math.min(ExposureMath.FLASH_TORCH, preferences.getInt("flashMode", 0)));
+    for (String key : VideoSettings.KEYS) {
+      String saved = preferences.getString("video." + key, null);
+      if (saved == null) continue;
+      try {
+        video.set(key, saved);
+      } catch (IllegalArgumentException unknown) {
+        // a value from another build: keep this build's default for that row
+      }
+    }
+    micAsked = preferences.getBoolean("micAsked", false);
   }
 
   private void savePrefs() {
@@ -5867,6 +6079,9 @@ public final class MainActivity extends ComponentActivity
             .putInt("isoSetting", isoSetting)
             .putInt("flashMode", flashMode);
     for (int i = 0; i < strengths.length; i++) edit.putInt("strength" + i, strengths[i]);
+    for (Map.Entry<String, String> e : video.toMap().entrySet())
+      edit.putString("video." + e.getKey(), e.getValue());
+    edit.putBoolean("micAsked", micAsked);
     edit.apply();
   }
 
@@ -6257,8 +6472,10 @@ public final class MainActivity extends ComponentActivity
         neutralHeld
             ? "PHONE VIEW · PREVIEW ONLY"
             : r.name.toUpperCase(Locale.ROOT) + (tuning.tuned(r) ? " · TUNED" : "");
-    o.format = r.raw && keepRawFiles ? "FINE+RAW" : "FINE";
-    o.ratio = orientedRatio();
+    boolean videoDrive = isVideoDrive();
+    boolean sideways = uiRotation == 90 || uiRotation == 270;
+    o.format = videoDrive ? video.get(VideoSettings.CODEC) : r.raw && keepRawFiles ? "FINE+RAW" : "FINE";
+    o.ratio = videoDrive ? video.frameRatioLabel(sideways) : orientedRatio();
     o.frames = frameCount >= 0 ? String.valueOf(frameCount) : "";
     o.battery = batteryLevel;
     o.icons.clear();
@@ -6303,13 +6520,21 @@ public final class MainActivity extends ComponentActivity
                     ? "BKT " + FocusMath.BKT_COUNTS[bktFramesIndex]
                     : isHiRes(drive)
                         ? "HR " + hiResMegapixels(drive) + "MP"
-                        : "◷ " + timerSeconds + "S";
+                        : isVideoDrive() ? "VIDEO" : "◷ " + timerSeconds + "S";
     o.zoom = zoom > 1.04 ? String.format(Locale.US, "%.1f×", zoom) : "";
     o.updateAvailable = availableUpdate != null && !availableUpdate.tagName.equals(skippedUpdateTag);
     o.aeLock = aeLock;
     o.gridStyle = gridStyle;
     o.spiralEye = spiralEye;
     o.streaming = remote != null && remote.isLive();
+    o.video = videoDrive;
+    o.recording = recorder != null && !recStopping;
+    o.recSeconds = recorder == null ? 0 : (int) ((SystemClock.uptimeMillis() - recStartMs) / 1000L);
+    o.recLimitSeconds = video.clipLimitSeconds();
+    o.videoTag = videoDrive && video.is4K() && previewCap >= 3840 ? "4K" : "";
+    if (videoDrive && (!video.microphone() || !micAllowed())) o.icons.add("MUTED");
+    back.shutter.setVideo(videoDrive, o.recording);
+    back.film.setLocked(recorder != null);
     o.showHistogram = showHistogram;
     o.showLevel = showLevel;
     o.infoOff = dispMode == 1;
@@ -6947,6 +7172,11 @@ public final class MainActivity extends ComponentActivity
 
   private void filmDial(int index) {
     if (index < 0 || index >= dialFilms.length) return;
+    if (recorder != null) {
+      back.toast("FILM DIAL LOCKED", "stop recording to change film");
+      updateLabels();
+      return;
+    }
     if (busy || counting) {
       updateLabels();
       return;
@@ -7098,7 +7328,7 @@ public final class MainActivity extends ComponentActivity
     else if ("play".equals(mode)) {
       closeOverlays();
       showGallery();
-    } else if (!busy && !counting) openQ();
+    } else if (!busy && !counting && recorder == null) openQ();
   }
 
   private void okKey() {
@@ -7142,11 +7372,96 @@ public final class MainActivity extends ComponentActivity
   }
 
   private void setDrive(int value) {
+    if (recorder != null) return;
     if (counting) cancelTimer();
+    int was = drive;
     drive = (value % DRIVES.length + DRIVES.length) % DRIVES.length;
     timerSeconds = driveTimerSeconds(drive);
     savePrefs();
+    if (was != drive) applyVideoDrive();
     pushOsd();
+  }
+
+  /** True when DRIVE is VIDEO: the shutter records instead of taking a photo. */
+  private boolean isVideoDrive() {
+    return DriveModes.isVideo(drive);
+  }
+
+  /** The picture's width ÷ height with the phone upright: the video frame shape, or the photo ratio. */
+  private double pictureRatio() {
+    return isVideoDrive() ? video.portraitAspect() : Framing.portraitRatio(ratio);
+  }
+
+  /** The camera back's picture takes the video frame shape in VIDEO, the photo ratio otherwise. */
+  private void applyVideoDrive() {
+    if (back == null) return;
+    back.setPhotoRatio(pictureRatio());
+    back.requestLayout();
+    back.post(back::reportPreview);
+    syncVideoCamera(true);
+  }
+
+  /**
+   * Tells the camera what the preview stream is for. 4K video wants a 3840-pixel stream shaped
+   * like the frame; everything else keeps the photo preview. The camera is only reopened when the
+   * request actually changes.
+   */
+  private void syncVideoCamera(boolean reopen) {
+    if (camera == null) return;
+    boolean videoDrive = isVideoDrive();
+    boolean uhd = videoDrive && video.is4K() && previewCap >= 3840;
+    int edge = uhd ? 3840 : 1920;
+    double aspect = uhd ? video.portraitAspect() : 0;
+    camera.setVideoMode(videoDrive, video.stabilization(), flickerMode());
+    if (edge == previewEdge && aspect == previewAspect) return;
+    if (reopen && (busy || recorder != null)) {
+      // a capture is in flight: keep the open camera as it is and switch when it is done
+      previewStale = true;
+      previewSettleTries = 0;
+      main.removeCallbacks(previewSettle);
+      main.postDelayed(previewSettle, 500);
+      return;
+    }
+    camera.setPreviewRequest(edge, aspect);
+    previewEdge = edge;
+    previewAspect = aspect;
+    previewStale = false;
+    if (reopen) reopenCamera();
+  }
+
+  /** Applies a preview change that waited for a capture (or a clip) to finish. */
+  private void settlePreviewRequest() {
+    if (!previewStale) return;
+    if (busy || recorder != null) {
+      if (++previewSettleTries < 120) main.postDelayed(previewSettle, 500);
+      return;
+    }
+    syncVideoCamera(true);
+  }
+
+  private int flickerMode() {
+    switch (video.flicker()) {
+      case "50 Hz":
+        return CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_50HZ;
+      case "60 Hz":
+        return CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_60HZ;
+      case "OFF":
+        return CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_OFF;
+      default:
+        return CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_AUTO;
+    }
+  }
+
+  private boolean micAllowed() {
+    return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+  }
+
+  private boolean recLampOn() {
+    return recorder != null && !recStopping && video.recLamp();
+  }
+
+  private void locked(String what) {
+    if (back != null) back.toast(what + " LOCKED", "stop recording to change it");
   }
 
   /** The self-timer length a drive mode implies (4 s for 4-frame Hi-Res, 6 s for 9-frame). */
@@ -7222,6 +7537,10 @@ public final class MainActivity extends ComponentActivity
       return;
     }
     if (!"camera".equals(mode)) return;
+    if (recorder != null) {
+      locked("DRIVE");
+      return;
+    }
     setDrive(drive + 1);
     back.toast(
         DRIVES[drive],
@@ -7243,9 +7562,11 @@ public final class MainActivity extends ComponentActivity
                         + " RAWs into "
                         + hiResMegapixels(drive)
                         + "MP"
-                    : drive == DRIVE_SINGLE
-                        ? "one frame per press"
-                        : "self-timer · tap the shutter to cancel");
+                    : isVideoDrive()
+                        ? "shutter starts and stops a clip · up to " + video.clipLimitLabel()
+                        : drive == DRIVE_SINGLE
+                            ? "one frame per press"
+                            : "self-timer · tap the shutter to cancel");
   }
 
   private void toggleAeLock() {
@@ -7317,7 +7638,9 @@ public final class MainActivity extends ComponentActivity
       case "menu":
         if (dir == CameraBack.LEVER_CENTER) activateMenuItem();
         else if (dir == CameraBack.LEVER_LEFT || dir == CameraBack.LEVER_RIGHT) {
-          menuTab = (menuTab + (dir == CameraBack.LEVER_LEFT ? MENU_TABS.length - 1 : 1)) % MENU_TABS.length;
+          menuTab =
+              (menuTab + (dir == CameraBack.LEVER_LEFT ? menuTabs().length - 1 : 1))
+                  % menuTabs().length;
           menuIndex = 0;
           refreshMenu();
         } else {
@@ -7373,7 +7696,10 @@ public final class MainActivity extends ComponentActivity
         stepMenu(steps);
         break;
       case "play":
-        zoomPlayedByFactor((float) Math.pow(1.22, steps));
+        if (playVideo != null && playedClip() != null) {
+          int to = playVideo.getCurrentPosition() + steps * 2000;
+          playVideo.seekTo(Math.max(0, Math.min(playVideo.getDuration(), to)));
+        } else zoomPlayedByFactor((float) Math.pow(1.22, steps));
         break;
       default:
         if (evCustom) {
@@ -7396,6 +7722,10 @@ public final class MainActivity extends ComponentActivity
 
   private void setEvf(boolean on) {
     if (on == evf || back == null) return;
+    if (recorder != null) {
+      locked("VIEWFINDER");
+      return;
+    }
     if (on && !"camera".equals(mode)) {
       closeOverlays();
     }
@@ -7426,6 +7756,7 @@ public final class MainActivity extends ComponentActivity
       message("Still saving the last moment…");
       return;
     }
+    if (recorder != null) stopRecording(false);
     powerOn = on;
     back.setOn(on);
     if (!on) {
@@ -7448,7 +7779,8 @@ public final class MainActivity extends ComponentActivity
   private void memoKey(int value) {
     Recipe r = Recipe.ALL[recipe];
     if (value == 1) {
-      if (!busy && ready) {
+      // holding the phone's own view would put an unfilmed picture into the clip
+      if (!busy && ready && recorder == null) {
         neutralHeld = true;
         camera.neutralPreview(true);
         pushOsd();
@@ -7470,6 +7802,10 @@ public final class MainActivity extends ComponentActivity
 
   private void flipCamera() {
     if (busy) return;
+    if (recorder != null) {
+      locked("CAMERA");
+      return;
+    }
     cancelTimer();
     front = !front;
     ready = false;
@@ -7478,7 +7814,7 @@ public final class MainActivity extends ComponentActivity
   }
 
   private void reopenCamera() {
-    if (busy) return;
+    if (busy || recorder != null) return;
     ready = false;
     camera.close();
     main.postDelayed(this::openCamera, 350);
@@ -7486,6 +7822,10 @@ public final class MainActivity extends ComponentActivity
 
   private void cycleRatio(int d) {
     if (busy) return;
+    if (recorder != null) {
+      locked("ASPECT RATIO");
+      return;
+    }
     int i = Arrays.asList(Framing.RATIOS).indexOf(ratio);
     ratio = Framing.RATIOS[(Math.max(0, i) + (d < 0 ? Framing.RATIOS.length - 1 : 1)) % Framing.RATIOS.length];
     savePrefs();
@@ -7515,6 +7855,7 @@ public final class MainActivity extends ComponentActivity
     menuList = null;
     menuTabs = null;
     menuScroll = null;
+    stopPlayClip();
     playImage = null;
     playImagePrev = null;
     playImageNext = null;
@@ -7846,6 +8187,204 @@ public final class MainActivity extends ComponentActivity
     updateLabels();
   }
 
+  // ───────────────────────────── VIDEO ─────────────────────────────
+
+  /** The shutter in VIDEO: starts a clip, or stops and saves the one being recorded. */
+  private void toggleRecording() {
+    if (recorder != null) {
+      if (!recStopping) stopRecording(false);
+      return;
+    }
+    if (busy) {
+      message("Still saving the last moment…");
+      return;
+    }
+    if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+      permissionAsked = false;
+      openCamera();
+      return;
+    }
+    if (!useGl || previewRenderer == null || !previewRenderer.isLive()) {
+      message("Video needs the GPU viewfinder, which this phone’s graphics driver did not start.");
+      return;
+    }
+    if (!ready) {
+      message("Camera is not ready. Check permission or restart it.");
+      return;
+    }
+    boolean withSound = video.microphone();
+    if (withSound && !micAllowed()) {
+      if (!micAsked) {
+        // First clip: ask. Either answer starts the clip (see onRequestPermissionsResult).
+        requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, 8);
+        return;
+      }
+      withSound = false; // refused earlier: record silently and tag the clip MUTED
+    }
+    startRecording(withSound);
+  }
+
+  private void startRecording(boolean withSound) {
+    if (recorder != null || camera == null || back == null || previewRenderer == null) return;
+    File file = new File(getFilesDir(), "clip-" + System.currentTimeMillis() + ".mp4");
+    // 4K needs the 4K camera stream: a phone that refused it records 1080p, and the receipt says so
+    VideoSettings effective = video;
+    if (video.is4K() && previewCap < 3840) {
+      effective = new VideoSettings();
+      effective.fromMap(video.toMap());
+      effective.set(VideoSettings.QUALITY, "1080p");
+    }
+    recSettings = effective.toMap();
+    recFilm = Recipe.ALL[recipe].name;
+    recRatio = video.frameRatioLabel(back.landscape);
+    VideoRecorder rec =
+        new VideoRecorder(
+            effective,
+            back.landscape,
+            withSound,
+            file,
+            new VideoRecorder.Listener() {
+              @Override
+              public void onClipSaved(VideoRecorder.Clip clip) {
+                finishRecording(clip);
+              }
+
+              @Override
+              public void onClipFailed(String reason) {
+                failRecording(reason);
+              }
+
+              @Override
+              public void onClipLimit() {
+                stopRecording(true);
+              }
+            });
+    Surface surface = rec.start();
+    if (surface == null) return; // the recorder already reported why
+    recorder = rec;
+    recStopping = false;
+    recHitLimit = false;
+    recSound = withSound;
+    recStartMs = SystemClock.uptimeMillis();
+    // the recorder may have settled for 1080p: its own size is what the encoder surface takes
+    previewRenderer.setVideoSurface(surface, rec.width(), rec.height(), null);
+    if (sounds && sound != null) sound.play(MediaActionSound.START_VIDEO_RECORDING);
+    stopMagnifier();
+    shutter.setText("◉");
+    shutter.setContentDescription("Stop recording");
+    status.setText("Recording · press the shutter to stop");
+    main.removeCallbacks(recTick);
+    main.postDelayed(recTick, 500);
+    pushOsd();
+  }
+
+  /** Stops the clip and saves it. {@code hitLimit} marks the automatic stop at the clip limit. */
+  private void stopRecording(boolean hitLimit) {
+    if (recorder == null || recStopping) return;
+    recStopping = true;
+    recHitLimit = hitLimit;
+    main.removeCallbacks(recTick);
+    if (sounds && sound != null) sound.play(MediaActionSound.STOP_VIDEO_RECORDING);
+    status.setText(hitLimit ? "Clip limit reached · saving…" : "Finishing clip…");
+    back.lamp.set(busy ? 2 : 0);
+    // Take the picture away from the encoder first, then let the recorder close the file.
+    final java.util.concurrent.CountDownLatch detached = new java.util.concurrent.CountDownLatch(1);
+    previewRenderer.setVideoSurface(null, 0, 0, detached::countDown);
+    final VideoRecorder rec = recorder;
+    files.execute(
+        () -> {
+          try {
+            detached.await(500, java.util.concurrent.TimeUnit.MILLISECONDS);
+          } catch (InterruptedException ignored) {
+          }
+          rec.stop();
+        });
+    pushOsd();
+  }
+
+  private void tickRecording() {
+    if (recorder == null || recStopping) return;
+    pushOsd();
+    main.postDelayed(recTick, 500);
+  }
+
+  private void detachVideoSurface() {
+    if (previewRenderer != null) previewRenderer.setVideoSurface(null, 0, 0, null);
+  }
+
+  /** The recorder wrote a complete file: move it into the private roll with its receipt. */
+  private void finishRecording(VideoRecorder.Clip clip) {
+    recorder = null;
+    recStopping = false;
+    main.removeCallbacks(recTick);
+    detachVideoSurface();
+    shutter.setContentDescription(isVideoDrive() ? "Start recording" : "Take photo");
+    final boolean limit = recHitLimit;
+    final JSONObject meta = new JSONObject();
+    try {
+      meta.put("video", true)
+          .put("durationMs", clip.durationMs)
+          .put("frames", clip.frames)
+          .put("width", clip.width)
+          .put("height", clip.height)
+          .put("ratio", recRatio)
+          .put("frameRate", VideoSettings.FRAME_RATE)
+          .put("codec", clip.codec)
+          .put("codecFallback", clip.codecFallback)
+          .put("sizeFallback", clip.sizeFallback)
+          .put("muted", clip.muted)
+          .put("soundRequested", recSound)
+          .put("hitLimit", limit)
+          .put("sizeBytes", clip.sizeBytes)
+          .put("look", "baked into every frame by the viewfinder shader")
+          .put("recipe", new JSONObject().put("name", recFilm))
+          .put("videoSettings", new JSONObject(recSettings));
+      if (clip.muted) meta.put("tags", new JSONArray().put("MUTED"));
+    } catch (org.json.JSONException ignored) {
+    }
+    final String line =
+        VideoClock.mmss((clip.durationMs + 500) / 1000)
+            + " · "
+            + clip.codec
+            + (clip.muted ? " · MUTED" : " · sound");
+    status.setText("Clip saved · " + line);
+    pushOsd();
+    files.execute(
+        () -> {
+          try {
+            store.saveClip(clip.file, meta);
+            runOnUiThread(
+                () -> {
+                  if (isDestroyed()) return;
+                  updateThumb();
+                  if (back != null)
+                    back.toast(
+                        limit ? "CLIP LIMIT " + video.clipLimitLabel() : "CLIP SAVED", line);
+                });
+          } catch (Exception e) {
+            runOnUiThread(() -> message("Could not save the clip: " + e.getMessage()));
+          }
+        });
+  }
+
+  private void failRecording(String reason) {
+    recorder = null;
+    recStopping = false;
+    main.removeCallbacks(recTick);
+    detachVideoSurface();
+    shutter.setContentDescription(isVideoDrive() ? "Start recording" : "Take photo");
+    status.setText("Clip not saved");
+    pushOsd();
+    message(reason);
+  }
+
+  /** The viewfinder could not draw into the encoder any more: the clip stops, the camera stays. */
+  private void videoSurfaceFailed(Throwable error) {
+    if (recorder == null || recStopping) return;
+    message("The video encoder surface failed: " + (error == null ? "unknown error" : error.getMessage()));
+    stopRecording(false);
+  }
+
   // ───────────────────────────── MENU ─────────────────────────────
 
   private static final String[] MENU_TABS = {"I.Q.", "AF", "SHOOT", "SET UP"};
@@ -7871,6 +8410,58 @@ public final class MainActivity extends ComponentActivity
   private static final int PREVIEW_SETTLE_MS = 700;
   private static final String[] MENU_TITLES = {"IMAGE QUALITY", "AF / FACE", "SHOOTING", "SET UP"};
 
+  /** The tab strip as it is right now: the four photo tabs, plus VIDEO when DRIVE is VIDEO. */
+  private String[] menuTabs() {
+    return isVideoDrive()
+        ? new String[] {"I.Q.", "AF", "SHOOT", "VIDEO", "SET UP"}
+        : MENU_TABS;
+  }
+
+  private String[] menuTitles() {
+    return isVideoDrive()
+        ? new String[] {"IMAGE QUALITY", "AF / FACE", "SHOOTING", "VIDEO", "SET UP"}
+        : MENU_TITLES;
+  }
+
+  /** The thirteen rows of the VIDEO tab. */
+  private List<Item> videoMenuItems() {
+    List<Item> items = new ArrayList<>();
+    for (String key : VideoSettings.KEYS)
+      items.add(
+          new Item(
+              VideoSettings.rowName(key),
+              () -> video.label(key),
+              d -> changeVideoSetting(key, d < 0 ? -1 : 1),
+              false));
+    return items;
+  }
+
+  private void changeVideoSetting(String key, int dir) {
+    // Everything that shapes the file locks while a clip is running; only the tally lamp is live.
+    if (recorder != null && !VideoSettings.REC_LAMP.equals(key)) {
+      locked(VideoSettings.rowName(key));
+      return;
+    }
+    video.cycle(key, dir);
+    savePrefs();
+    switch (key) {
+      case VideoSettings.QUALITY:
+      case VideoSettings.SHAPE:
+        applyVideoDrive();
+        break;
+      case VideoSettings.STABILIZATION:
+      case VideoSettings.FLICKER:
+        syncVideoCamera(false);
+        break;
+      case VideoSettings.REC_LAMP:
+        if (back != null) back.lamp.set(busy ? 2 : counting ? 3 : recLampOn() ? 4 : 0);
+        break;
+      default:
+        break;
+    }
+    pushOsd();
+  }
+
   private static final class Item {
     final String name;
     final Supplier<String> value;
@@ -7886,8 +8477,10 @@ public final class MainActivity extends ComponentActivity
   }
 
   private List<Item> menuItems(int tab) {
+    // In VIDEO the strip gains a VIDEO tab before SET UP.
+    if (isVideoDrive() && tab == 4) return videoMenuItems();
     List<Item> items = new ArrayList<>();
-    switch (tab) {
+    switch (isVideoDrive() && tab == 5 ? 3 : tab) {
       case 0:
         items.add(new Item("FILMS & TUNING", () -> Recipe.ALL[recipe].name.toUpperCase(Locale.ROOT), d -> {
           closeOverlays();
@@ -8064,6 +8657,7 @@ public final class MainActivity extends ComponentActivity
         }, false));
         items.add(new Item("CAMERA", () -> front ? "FRONT" : "REAR", d -> flipCamera(), false));
         break;
+      case 3:
       default:
         items.add(new Item("SOUNDS", () -> onOff(sounds), d -> {
           sounds = !sounds;
@@ -8153,6 +8747,7 @@ public final class MainActivity extends ComponentActivity
     stopMagnifier();
     mode = "menu";
     menuIndex = 0;
+    menuTab = Math.max(0, Math.min(menuTab, menuTabs().length - 1));
     back.showOverlay(buildMenu());
     refreshMenu();
   }
@@ -8164,10 +8759,11 @@ public final class MainActivity extends ComponentActivity
     LinearLayout tabs = column();
     tabs.setBackgroundColor(0xff1c1c1a);
     tabs.setPadding(0, dp(4), 0, dp(4));
-    menuTabs = new TextView[MENU_TABS.length];
-    for (int i = 0; i < MENU_TABS.length; i++) {
+    String[] tabNames = menuTabs();
+    menuTabs = new TextView[tabNames.length];
+    for (int i = 0; i < tabNames.length; i++) {
       int tab = i;
-      TextView t = text(MENU_TABS[i], 8, 0xffb9b4a8);
+      TextView t = text(tabNames[i], 8, 0xffb9b4a8);
       t.setLetterSpacing(.06f);
       t.setOnClickListener(
           v -> {
@@ -8203,7 +8799,9 @@ public final class MainActivity extends ComponentActivity
       menuTabs[i].setTextColor(i == menuTab ? 0xff111111 : 0xffb9b4a8);
       menuTabs[i].setBackgroundColor(i == menuTab ? 0xfff4f1e8 : 0);
     }
-    menuTitle.setText(MENU_TABS[menuTab] + "   " + MENU_TITLES[menuTab]);
+    String[] tabs = menuTabs();
+    if (menuTab >= tabs.length) menuTab = tabs.length - 1;
+    menuTitle.setText(tabs[menuTab] + "   " + menuTitles()[menuTab]);
     List<Item> items = menuItems(menuTab);
     menuIndex = Math.max(0, Math.min(items.size() - 1, menuIndex));
     menuList.removeAllViews();
@@ -8405,6 +9003,33 @@ public final class MainActivity extends ComponentActivity
     hint.setBackgroundColor(0x99000000);
     hint.setSingleLine(true);
     box.addView(hint, new FrameLayout.LayoutParams(-1, dp(18), Gravity.BOTTOM));
+    playHint = hint;
+    // A clip plays in place of the still: tap to play or pause, drag the bar to scrub.
+    playVideo = new VideoView(this);
+    playVideo.setVisibility(View.INVISIBLE);
+    box.addView(playVideo, new FrameLayout.LayoutParams(-1, -1));
+    playSeek = styledSlider(1000, 0);
+    playSeek.setVisibility(View.GONE);
+    playSeek.setBackgroundColor(0x99000000);
+    playSeek.setOnSeekBarChangeListener(
+        new SeekBar.OnSeekBarChangeListener() {
+          @Override
+          public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {}
+
+          @Override
+          public void onStartTrackingTouch(SeekBar bar) {
+            playSeekDragging = true;
+          }
+
+          @Override
+          public void onStopTrackingTouch(SeekBar bar) {
+            playSeekDragging = false;
+            if (playVideo != null) playVideo.seekTo(bar.getProgress());
+          }
+        });
+    FrameLayout.LayoutParams seekLp = new FrameLayout.LayoutParams(-1, dp(24), Gravity.BOTTOM);
+    seekLp.bottomMargin = dp(62); // sits on the filmstrip
+    box.addView(playSeek, seekLp);
     // Filmstrip: a windowed row of thumbs around the current photo; tap to jump.
     playStripScroll = new HorizontalScrollView(this);
     playStripScroll.setHorizontalScrollBarEnabled(false);
@@ -8471,6 +9096,10 @@ public final class MainActivity extends ComponentActivity
                     browse(1);
                     return true;
                   }
+                }
+                if (playedClip() != null) {
+                  togglePlayClip();
+                  return true;
                 }
                 dispKey();
                 return true;
@@ -8587,6 +9216,69 @@ public final class MainActivity extends ComponentActivity
             + (p.dng != null ? "  ·  DNG" : "");
     updatePlayHeader();
     playReceipt.setText(receiptText(p));
+    showPlayClip(p);
+  }
+
+  /** The clip under the pager's current index, or null for a photo. */
+  private PhotoStore.Photo playedClip() {
+    if (!"play".equals(mode) || playList.isEmpty()) return null;
+    PhotoStore.Photo p = playList.get(Math.max(0, Math.min(playList.size() - 1, playIndex)));
+    return p.isVideo() ? p : null;
+  }
+
+  private void stopPlayClip() {
+    main.removeCallbacks(playSeekTick);
+    playSeekDragging = false;
+    if (playVideo != null) {
+      try {
+        playVideo.stopPlayback();
+      } catch (Throwable ignored) {
+      }
+      playVideo.setVisibility(View.INVISIBLE);
+    }
+    if (playSeek != null) playSeek.setVisibility(View.GONE);
+    if (playHint != null)
+      playHint.setText("DRAG · FLING · COMMAND ZOOM · DISP RECEIPT · DRIVE DEL · OK MORE · Q ALL");
+    if (playImage != null) playImage.setVisibility(View.VISIBLE);
+  }
+
+  /** Swaps the still for the player when the current item is a clip, and back when it is not. */
+  private void showPlayClip(PhotoStore.Photo p) {
+    if (playVideo == null || playSeek == null) return;
+    stopPlayClip();
+    if (!p.isVideo() || p.video == null) return;
+    playImage.setVisibility(View.INVISIBLE);
+    playVideo.setVisibility(View.VISIBLE);
+    playSeek.setVisibility(View.VISIBLE);
+    playHint.setText("TAP PLAYS / PAUSES · DRAG BAR TO SEEK · DISP RECEIPT · DRIVE DEL · Q ALL");
+    playSeek.setProgress(0);
+    playVideo.setOnPreparedListener(
+        mp -> {
+          if (playVideo == null) return;
+          playSeek.setMax(Math.max(1, mp.getDuration()));
+          playVideo.start();
+          main.removeCallbacks(playSeekTick);
+          main.postDelayed(playSeekTick, 250);
+        });
+    playVideo.setOnCompletionListener(mp -> playSeek.setProgress(playSeek.getMax()));
+    playVideo.setOnErrorListener(
+        (mp, what, extra) -> {
+          message("This clip could not be played on this phone.");
+          return true;
+        });
+    playVideo.setVideoPath(p.video.getPath());
+  }
+
+  private void togglePlayClip() {
+    if (playVideo == null) return;
+    if (playVideo.isPlaying()) playVideo.pause();
+    else {
+      if (playVideo.getDuration() > 0 && playVideo.getCurrentPosition() >= playVideo.getDuration())
+        playVideo.seekTo(0);
+      playVideo.start();
+      main.removeCallbacks(playSeekTick);
+      main.postDelayed(playSeekTick, 250);
+    }
   }
 
   private static void receiptLine(StringBuilder s, String name, String value) {
@@ -8601,6 +9293,36 @@ public final class MainActivity extends ComponentActivity
     StringBuilder s = new StringBuilder();
     receiptLine(s, "FILE", PhotoStore.exportFileName(p, false));
     receiptLine(s, "FILM", r == null ? "" : r.optString("name"));
+    if (p.isVideo()) {
+      receiptLine(
+          s,
+          "CLIP",
+          VideoClock.mmss(p.durationSeconds())
+              + "  ·  "
+              + m.optInt("frameRate", VideoSettings.FRAME_RATE)
+              + " fps"
+              + (m.optBoolean("hitLimit") ? "  ·  stopped at the clip limit" : ""));
+      receiptLine(
+          s,
+          "SOUND",
+          m.optBoolean("muted")
+              ? "MUTED · no microphone track"
+              : "microphone · "
+                  + (m.optJSONObject("videoSettings") == null
+                      ? ""
+                      : m.optJSONObject("videoSettings").optString("micTuning", "")));
+      receiptLine(
+          s,
+          "CODEC",
+          m.optString("codec")
+              + (m.optBoolean("codecFallback") ? " (the phone has no HEVC encoder)" : "")
+              + "  ·  "
+              + (m.optLong("sizeBytes", 0) / 1024)
+              + " kB");
+      receiptLine(s, "SIZE", m.optInt("width") + " × " + m.optInt("height") + "  ·  " + m.optString("ratio"));
+      receiptLine(s, "LOOK", m.optString("look"));
+      return s.toString().trim();
+    }
     if (a != null)
       receiptLine(s, "EXPOSURE", shutterText(a.optLong("exposureNs"), false) + "  ·  ISO " + a.optInt("iso"));
     JSONObject manual = q == null ? null : q.optJSONObject("manual");
@@ -8947,7 +9669,7 @@ public final class MainActivity extends ComponentActivity
     if (playList.isEmpty()) closeOverlays();
     else showPlayed();
     showSnackbar(
-        "Photo deleted",
+        p.isVideo() ? "Clip deleted" : "Photo deleted",
         "Undo",
         () -> {
           if (!store.restore(p)) return;

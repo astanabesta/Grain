@@ -16,7 +16,8 @@ public final class DriveModes {
       DRIVE_HIRES_48 = 6,
       DRIVE_HIRES_112 = 7,
       DRIVE_MERGE_DETAIL = 8,
-      DRIVE_MERGE_PANO = 9;
+      DRIVE_MERGE_PANO = 9,
+      DRIVE_VIDEO = 10;
 
   public static final String[] DRIVES = {
     "SINGLE",
@@ -28,7 +29,8 @@ public final class DriveModes {
     "HI-RES 2 48MP",
     "HI-RES 3 112MP",
     "MERGE DETAIL",
-    "MERGE PANO"
+    "MERGE PANO",
+    "VIDEO"
   };
 
   private DriveModes() {}
@@ -40,6 +42,11 @@ public final class DriveModes {
 
   public static boolean isMergeDetail(int drive) {
     return drive == DRIVE_MERGE_DETAIL;
+  }
+
+  /** True for the video stop: the shutter starts and stops a clip instead of taking a photo. */
+  public static boolean isVideo(int drive) {
+    return drive == DRIVE_VIDEO;
   }
 
   /** Frames in a merge set. */

@@ -3,12 +3,19 @@ package dev.grain.photo;
 import android.graphics.Bitmap;
 import android.graphics.SurfaceTexture;
 import android.opengl.GLES11Ext;
+import android.opengl.EGL14;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLExt;
+import android.opengl.EGLSurface;
 import android.opengl.GLES30;
 import android.opengl.GLSurfaceView;
 import android.util.Log;
+import android.view.Surface;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import javax.microedition.khronos.egl.EGL10;
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 
@@ -23,6 +30,10 @@ import javax.microedition.khronos.opengles.GL10;
  * <p>Also serves the app's preview-read-back needs (histogram, focus peaking, magnifier): {@link
  * #readPixels} re-renders the frame into a small off-screen FBO on the GL thread and hands back a
  * Bitmap, so what you analyse is exactly what's on screen (LUT included).
+ *
+ * <p>While a clip is being recorded, every frame is drawn a second time into the video encoder's
+ * input surface ({@link #setVideoSurface}), through the same shader and the same destination quad:
+ * the file gets exactly the picture the screen shows, film look included.
  */
 final class LivePreviewRenderer implements GLSurfaceView.Renderer {
 
@@ -41,6 +52,46 @@ final class LivePreviewRenderer implements GLSurfaceView.Renderer {
      * switch to the TextureView preview: an exception escaping GLThread kills the whole process.
      */
     void glFailed(Throwable error);
+
+    /** A frame was drawn into the video encoder's surface at this {@code System.nanoTime()}. */
+    default void videoFrame(long frameNanos) {}
+
+    /** The encoder surface could not be used. The viewfinder stays; the clip has to stop. */
+    default void videoFailed(Throwable error) {}
+  }
+
+  /** {@code EGL_RECORDABLE_ANDROID}: the surface will be read by a video encoder. */
+  private static final int EGL_RECORDABLE_ANDROID = 0x3142;
+
+  /**
+   * Config chooser for the viewfinder's own surface. A surface a video encoder reads must be
+   * created with {@code EGL_RECORDABLE_ANDROID}; picking that config for the viewfinder too means
+   * the viewfinder and the encoder surface share one EGL config, which is what makes them safe to
+   * use with the same context on every driver.
+   */
+  static final class RecordableChooser implements GLSurfaceView.EGLConfigChooser {
+    private static final int EGL_OPENGL_ES2_BIT = 4;
+
+    @Override
+    public EGLConfig chooseConfig(EGL10 egl, javax.microedition.khronos.egl.EGLDisplay display) {
+      int[] spec = {
+        EGL10.EGL_RED_SIZE, 8,
+        EGL10.EGL_GREEN_SIZE, 8,
+        EGL10.EGL_BLUE_SIZE, 8,
+        EGL10.EGL_ALPHA_SIZE, 8,
+        EGL10.EGL_DEPTH_SIZE, 16,
+        EGL10.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+        EGL_RECORDABLE_ANDROID, 1,
+        EGL10.EGL_NONE
+      };
+      EGLConfig[] out = new EGLConfig[1];
+      int[] count = new int[1];
+      if (egl.eglChooseConfig(display, spec, out, 1, count) && count[0] > 0) return out[0];
+      spec[spec.length - 3] = EGL10.EGL_NONE; // drop the recordable requirement
+      spec[spec.length - 2] = 0;
+      if (egl.eglChooseConfig(display, spec, out, 1, count) && count[0] > 0) return out[0];
+      throw new IllegalArgumentException("No EGL config for the viewfinder");
+    }
   }
 
   private static final String TAG = "GrainPreview";
@@ -105,6 +156,13 @@ final class LivePreviewRenderer implements GLSurfaceView.Renderer {
 
   // readback FBO
   private int fbo = -1, fboTex = -1, fboW, fboH;
+
+  // video encoder input (a second EGL window surface on the same context)
+  private EGLDisplay videoDisplay;
+  private EGLSurface videoEglSurface;
+  private Surface videoWindow;
+  private int videoW, videoH;
+  private volatile boolean videoAttached;
 
   LivePreviewRenderer(GLSurfaceView view, Callback callback) {
     this.view = view;
@@ -213,6 +271,8 @@ final class LivePreviewRenderer implements GLSurfaceView.Renderer {
   public void onSurfaceCreated(GL10 gl, EGLConfig config) {
     if (broken) return;
     try {
+    // A new context cannot draw into a surface created for the old one.
+    releaseVideoSurface();
     GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1);
     program = buildProgram();
     oesTex = genTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES);
@@ -255,6 +315,19 @@ final class LivePreviewRenderer implements GLSurfaceView.Renderer {
       }
       if (pendingLut != null || pendingSize == 0) uploadLut();
       drawScene(viewW, viewH);
+      if (videoAttached) {
+        try {
+          drawVideoFrame();
+        } catch (Throwable t) {
+          // the viewfinder is fine: only the clip is lost
+          Log.w(TAG, "video encoder surface failed", t);
+          releaseVideoSurface();
+          try {
+            callback.videoFailed(t);
+          } catch (Throwable ignored) {
+          }
+        }
+      }
       long now = android.os.SystemClock.uptimeMillis();
       if (now - lastReadRequestMs < 2500 && ++refreshCounter % CACHE_STRIDE == 0) refreshCache();
     } catch (Throwable t) {
@@ -375,6 +448,142 @@ final class LivePreviewRenderer implements GLSurfaceView.Renderer {
       }
     }
     return argb;
+  }
+
+  // ── video encoder output ──────────────────────────────────────────────
+
+  /**
+   * Points the renderer at a video encoder's input surface (or, with null, back at nothing).
+   * {@code done} runs on the GL thread once the change has been made, whether or not it worked.
+   */
+  void setVideoSurface(Surface surface, int width, int height, Runnable done) {
+    Runnable task =
+        () -> {
+          try {
+            attachVideo(surface, width, height);
+          } finally {
+            if (done != null) done.run();
+          }
+        };
+    try {
+      view.queueEvent(
+          () -> {
+            if (broken) {
+              if (done != null) done.run();
+              return;
+            }
+            try {
+              task.run();
+            } catch (Throwable t) {
+              videoFailure(t);
+            }
+          });
+    } catch (Throwable t) {
+      if (done != null) done.run();
+      videoFailure(t);
+    }
+  }
+
+  /** True while frames are being drawn into an encoder surface. */
+  boolean videoAttached() {
+    return videoAttached;
+  }
+
+  private void videoFailure(Throwable t) {
+    Log.w(TAG, "video encoder surface could not be attached", t);
+    videoAttached = false;
+    try {
+      callback.videoFailed(t);
+    } catch (Throwable ignored) {
+    }
+  }
+
+  private void attachVideo(Surface surface, int width, int height) {
+    releaseVideoSurface();
+    if (surface == null || width <= 0 || height <= 0) return;
+    EGLDisplay display = EGL14.eglGetCurrentDisplay();
+    EGLContext context = EGL14.eglGetCurrentContext();
+    if (display == null
+        || display == EGL14.EGL_NO_DISPLAY
+        || context == null
+        || context == EGL14.EGL_NO_CONTEXT)
+      throw new IllegalStateException("no EGL context for the encoder surface");
+    android.opengl.EGLConfig config = recordableConfig(display);
+    if (config == null) throw new IllegalStateException("no EGL config for the encoder surface");
+    EGLSurface egl =
+        EGL14.eglCreateWindowSurface(display, config, surface, new int[] {EGL14.EGL_NONE}, 0);
+    if (egl == null || egl == EGL14.EGL_NO_SURFACE)
+      throw new IllegalStateException("encoder surface: EGL error " + EGL14.eglGetError());
+    videoDisplay = display;
+    videoEglSurface = egl;
+    videoWindow = surface;
+    videoW = width;
+    videoH = height;
+    videoAttached = true;
+  }
+
+  private static android.opengl.EGLConfig recordableConfig(EGLDisplay display) {
+    int[] spec = {
+      EGL14.EGL_RED_SIZE, 8,
+      EGL14.EGL_GREEN_SIZE, 8,
+      EGL14.EGL_BLUE_SIZE, 8,
+      EGL14.EGL_ALPHA_SIZE, 8,
+      EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+      EGL_RECORDABLE_ANDROID, 1,
+      EGL14.EGL_NONE
+    };
+    android.opengl.EGLConfig[] out = new android.opengl.EGLConfig[1];
+    int[] count = new int[1];
+    if (EGL14.eglChooseConfig(display, spec, 0, out, 0, 1, count, 0) && count[0] > 0) return out[0];
+    spec[spec.length - 3] = EGL14.EGL_NONE; // drop the recordable requirement
+    spec[spec.length - 2] = 0;
+    if (EGL14.eglChooseConfig(display, spec, 0, out, 0, 1, count, 0) && count[0] > 0) return out[0];
+    return null;
+  }
+
+  /**
+   * Draws the current frame into the encoder surface. The quad's NDC coordinates are derived from
+   * the viewfinder's own view size, so the encoder frame is the viewfinder's picture rect scaled to
+   * the encoder size: same crop, same zoom, same look.
+   */
+  private void drawVideoFrame() {
+    EGLDisplay display = videoDisplay;
+    EGLSurface target = videoEglSurface;
+    EGLContext context = EGL14.eglGetCurrentContext();
+    EGLSurface prevDraw = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW);
+    EGLSurface prevRead = EGL14.eglGetCurrentSurface(EGL14.EGL_READ);
+    long nanos = System.nanoTime();
+    boolean swapped;
+    try {
+      if (!EGL14.eglMakeCurrent(display, target, target, context))
+        throw new IllegalStateException("encoder surface: EGL error " + EGL14.eglGetError());
+      GLES30.glViewport(0, 0, videoW, videoH);
+      GLES30.glClearColor(0f, 0f, 0f, 1f);
+      GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT);
+      drawScene(viewW, viewH);
+      EGLExt.eglPresentationTimeANDROID(display, target, nanos);
+      swapped = EGL14.eglSwapBuffers(display, target);
+    } finally {
+      // the viewfinder's own surface must be current again before GLSurfaceView swaps it
+      EGL14.eglMakeCurrent(display, prevDraw, prevRead, context);
+    }
+    if (!swapped)
+      throw new IllegalStateException("encoder surface swap: EGL error " + EGL14.eglGetError());
+    callback.videoFrame(nanos);
+  }
+
+  /** Drops the encoder surface. Must run on the GL thread with the context current. */
+  private void releaseVideoSurface() {
+    videoAttached = false;
+    EGLSurface egl = videoEglSurface;
+    videoEglSurface = null;
+    videoWindow = null;
+    if (egl != null && egl != EGL14.EGL_NO_SURFACE && videoDisplay != null) {
+      try {
+        EGL14.eglDestroySurface(videoDisplay, egl);
+      } catch (Throwable ignored) {
+      }
+    }
   }
 
   void releaseSurface() {

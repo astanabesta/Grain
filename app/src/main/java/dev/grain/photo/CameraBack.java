@@ -97,6 +97,14 @@ final class CameraBack extends ViewGroup {
     float pitch = Float.NaN;
     /** True while the Wi-Fi remote viewfinder has a viewer connected: draws the red REC pill. */
     boolean streaming;
+    /** True while DRIVE is VIDEO: shows the STBY / REC pill over the picture. */
+    boolean video;
+    /** True while a clip is being recorded: red tally frame around the picture. */
+    boolean recording;
+    /** Elapsed and limit of the current clip, in seconds. */
+    int recSeconds, recLimitSeconds;
+    /** Extra tag under the drive tag: the video resolution when it is not the default. */
+    String videoTag = "";
     /** True while a tripod super-resolution sequence is running: draws the phase guide. */
     boolean hiResGuide;
     /** The sub-pixel phase cells the frames have covered, as a bitmask over the 3x3 grid. */
@@ -1009,6 +1017,7 @@ final class CameraBack extends ViewGroup {
     private int index;
     private float drag, downX, lastX;
     private boolean moved, dragging;
+    private boolean locked;
     private ValueAnimator settle;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG), t = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final int slop;
@@ -1046,6 +1055,13 @@ final class CameraBack extends ViewGroup {
 
     int index() {
       return index;
+    }
+
+    /** Shows the LOCKED tag: the film dial does not move while a clip is recording. */
+    void setLocked(boolean value) {
+      if (locked == value) return;
+      locked = value;
+      invalidate();
     }
 
     private void describe() {
@@ -1202,6 +1218,21 @@ final class CameraBack extends ViewGroup {
               new float[] {0, .22f, .78f, 1}, Shader.TileMode.CLAMP));
       c.drawRoundRect(0, 0, w, h, 5 * u, 5 * u, p);
       p.setShader(null);
+      if (locked) {
+        t.setTextSize(6 * u);
+        t.setFakeBoldText(true);
+        t.setColor(0xff2a2c27);
+        float tw = t.measureText("LOCKED"), bw = tw + 6 * u, bh = 9 * u;
+        float bx = w - bw - 6 * u, by = cy - bh / 2f;
+        p.setColor(0xe6f4f3ee);
+        c.drawRoundRect(bx, by, bx + bw, by + bh, 2 * u, 2 * u, p);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(Math.max(1, .6f * u));
+        p.setColor(0xff6f6e69);
+        c.drawRoundRect(bx, by, bx + bw, by + bh, 2 * u, 2 * u, p);
+        p.setStyle(Paint.Style.FILL);
+        c.drawText("LOCKED", bx + 3 * u, by + bh * .76f, t);
+      }
     }
   }
 
@@ -1818,7 +1849,16 @@ final class CameraBack extends ViewGroup {
    */
   final class Shutter extends TextView {
     private boolean half;
+    private boolean video, recording;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG), t = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    /** Video drive: a dark disc with a red dot; while recording, a red disc with a white stop square. */
+    void setVideo(boolean video, boolean recording) {
+      if (this.video == video && this.recording == recording) return;
+      this.video = video;
+      this.recording = recording;
+      invalidate();
+    }
 
     Shutter(Context c) {
       super(c);
@@ -1882,11 +1922,16 @@ final class CameraBack extends ViewGroup {
       String label = String.valueOf(getText());
       boolean busy = "·".equals(label);
       float br = r * (half ? .58f : .63f);
+      int[] disc =
+          busy
+              ? new int[] {0xff8a7a70, 0xff4a3c33}
+              : half
+                  ? new int[] {0xffe8743f, 0xffa83c18}
+                  : video
+                      ? (recording ? new int[] {0xffff5a4d, 0xffb01f15} : new int[] {0xff3a3b38, 0xff171816})
+                      : new int[] {0xffff8d55, 0xffc4441c};
       p.setShader(
-          new RadialGradient(
-              cx - br * .3f, cy - br * .35f, br * 1.3f,
-              busy ? new int[] {0xff8a7a70, 0xff4a3c33} : half ? new int[] {0xffe8743f, 0xffa83c18} : new int[] {0xffff8d55, 0xffc4441c},
-              null, Shader.TileMode.CLAMP));
+          new RadialGradient(cx - br * .3f, cy - br * .35f, br * 1.3f, disc, null, Shader.TileMode.CLAMP));
       c.drawCircle(cx, cy, br, p);
       p.setShader(null);
       p.setColor(0x26000000);
@@ -1896,6 +1941,20 @@ final class CameraBack extends ViewGroup {
           float rr = br * ring / 4.2f;
           c.drawCircle(cx + (float) Math.cos(a) * rr, cy + (float) Math.sin(a) * rr, .8f * u, p);
         }
+      if (video && !busy) {
+        if (recording) {
+          // white square: stop
+          p.setColor(0xffffffff);
+          float sq = br * .5f;
+          c.drawRoundRect(cx - sq / 2f, cy - sq / 2f, cx + sq / 2f, cy + sq / 2f, 1.5f * u, 1.5f * u, p);
+        } else {
+          // red dot in a light ring: record
+          p.setColor(0xfff4f1e8);
+          c.drawCircle(cx, cy, br * .4f, p);
+          p.setColor(0xffd8402e);
+          c.drawCircle(cx, cy, br * .29f, p);
+        }
+      }
       if (!label.isEmpty() && Character.isDigit(label.charAt(0))) {
         t.setColor(0xffffffff);
         t.setTextSize(br * .95f);
@@ -1951,7 +2010,7 @@ final class CameraBack extends ViewGroup {
     }
   }
 
-  /** Tiny indicator lamp beside the eyepiece: green = focus confirmed, orange = timer/working. */
+  /** Tiny indicator lamp beside the eyepiece: green = focus confirmed, orange = timer/working, red = recording. */
   final class Lamp extends View {
     private int mode;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1961,7 +2020,7 @@ final class CameraBack extends ViewGroup {
       setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
 
-    /** 0 off, 1 green, 2 orange, 3 orange blinking. */
+    /** 0 off, 1 green, 2 orange, 3 orange blinking, 4 red blinking (recording). */
     void set(int value) {
       if (mode == value) return;
       mode = value;
@@ -1971,10 +2030,16 @@ final class CameraBack extends ViewGroup {
     @Override
     protected void onDraw(Canvas c) {
       float r = Math.min(getWidth(), getHeight()) / 2f;
-      boolean lit = mode == 1 || mode == 2 || (mode == 3 && (SystemClock.uptimeMillis() / 250) % 2 == 0);
-      p.setColor(!lit ? 0xff2e2a26 : mode == 1 ? GREEN : 0xffff7a3d);
+      long now = SystemClock.uptimeMillis();
+      boolean lit =
+          mode == 1
+              || mode == 2
+              || (mode == 3 && (now / 250) % 2 == 0)
+              || (mode == 4 && (now / 500) % 2 == 0);
+      p.setColor(!lit ? 0xff2e2a26 : mode == 1 ? GREEN : mode == 4 ? 0xffd8402e : 0xffff7a3d);
       c.drawCircle(r, r, r, p);
       if (mode == 3) postInvalidateDelayed(250);
+      if (mode == 4) postInvalidateDelayed(500);
     }
   }
 
@@ -2236,6 +2301,54 @@ final class CameraBack extends ViewGroup {
       return t.measureText(s);
     }
 
+    /** The red frame around the picture while a clip is being recorded. */
+    private void tally(Canvas c, RectF r) {
+      p.clearShadowLayer();
+      p.setStyle(Paint.Style.STROKE);
+      p.setStrokeWidth(Math.max(2f, 2 * u));
+      p.setColor(0xffd8402e);
+      c.drawRect(r.left + u, r.top + u, r.right - u, r.bottom - u, p);
+      p.setStyle(Paint.Style.FILL);
+    }
+
+    /**
+     * The video pill centred over the picture: a grey dot and STBY before a take, a blinking red
+     * dot with the elapsed time (and the limit) while recording, and the time LEFT on a red pill
+     * for the last thirty seconds.
+     */
+    private void recPill(Canvas c, float cx, float top) {
+      OsdState o = state;
+      int left = Math.max(0, o.recLimitSeconds - o.recSeconds);
+      boolean warn = o.recording && left <= 30;
+      String label =
+          !o.recording
+              ? "STBY"
+              : warn ? VideoClock.mmss(left) + " LEFT" : "REC " + VideoClock.mmss(o.recSeconds);
+      String limit = o.recording && !warn ? "/ " + VideoClock.mmss(o.recLimitSeconds) : "";
+      float size = 8.4f * u, dot = 3.2f * u, gap = 4 * u, padL = 6 * u, padR = 8 * u;
+      t.setTextSize(size);
+      float w1 = t.measureText(label), w2 = limit.isEmpty() ? 0 : t.measureText(limit) + gap;
+      float width = padL + dot * 2 + gap + w1 + w2 + padR, height = size * 1.55f;
+      float x = cx - width / 2f;
+      p.clearShadowLayer();
+      p.setStyle(Paint.Style.FILL);
+      p.setColor(warn ? 0xe6a01e14 : 0xb8000000);
+      c.drawRoundRect(x, top, x + width, top + height, height / 2f, height / 2f, p);
+      boolean on = !o.recording || (SystemClock.uptimeMillis() / 500) % 2 == 0;
+      p.setColor(!o.recording ? 0xff9a978d : on ? 0xffd8402e : 0x80d8402e);
+      c.drawCircle(x + padL + dot, top + height / 2f, dot, p);
+      t.clearShadowLayer();
+      t.setTextAlign(Paint.Align.LEFT);
+      t.setColor(0xfff4f1e8);
+      float baseline = top + height * .72f, tx = x + padL + dot * 2 + gap;
+      c.drawText(label, tx, baseline, t);
+      if (!limit.isEmpty()) {
+        t.setColor(0xffbdb9ad);
+        c.drawText(limit, tx + w1 + gap, baseline, t);
+      }
+      postInvalidateDelayed(500);
+    }
+
     /** Left-aligned info tag at a baseline, optionally boxed; returns its width. */
     private float tag(Canvas c, String s, float x, float y, float size, boolean boxed, int color) {
       if (s == null || s.isEmpty()) return 0;
@@ -2317,6 +2430,8 @@ final class CameraBack extends ViewGroup {
         p.clearShadowLayer();
         tag(c, "REC", rx + 5 * u, ry, 6.5f * u, true, 0xfff4f1e8);
       }
+      if (o.recording) tally(c, img);
+      if (o.video) recPill(c, img.centerX(), img.top + 8 * u);
         c.restore();
         return;
       }
@@ -2634,6 +2749,10 @@ final class CameraBack extends ViewGroup {
           tagRight(c, o.drive, hx + hw, ty, fs, white);
           ty += fs * 1.8f;
         }
+        if (!o.videoTag.isEmpty()) {
+          tagRight(c, o.videoTag, hx + hw, ty, fs, ORANGE);
+          ty += fs * 1.8f;
+        }
         if (!o.zoom.isEmpty()) {
           tagRight(c, o.zoom, hx + hw, ty, fs, white);
           ty += fs * 1.8f;
@@ -2654,6 +2773,11 @@ final class CameraBack extends ViewGroup {
       }
       if (!o.countdown.isEmpty()) {
         text(c, o.countdown, img.centerX(), img.centerY() + 22 * u, 64 * u, 0xffff8d55, Paint.Align.CENTER);
+      }
+      if (o.recording) tally(c, img);
+      if (o.video && img.width() > 0) {
+        boolean band = img.top >= 22 * u;
+        recPill(c, img.centerX(), band ? img.top - 17 * u : img.top + pad + fs + 12 * u);
       }
       if (o.hiResGuide) {
         float gs = Math.max(5 * u, Math.min(img.width(), img.height()) * .035f);

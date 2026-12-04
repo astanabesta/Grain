@@ -15,10 +15,21 @@ public class DriveModesMergeTest {
     assertTrue(DriveModes.isMerge(DriveModes.DRIVE_MERGE_PANO));
     assertFalse(DriveModes.isHiRes(DriveModes.DRIVE_MERGE_DETAIL));
     assertFalse(DriveModes.isHiRes(DriveModes.DRIVE_MERGE_PANO));
-    assertEquals(10, DriveModes.DRIVES.length);
+    assertEquals(11, DriveModes.DRIVES.length);
     assertEquals(4, DriveModes.mergeFramesFor(DriveModes.DRIVE_MERGE_DETAIL));
     assertEquals(4, DriveModes.mergeFramesFor(DriveModes.DRIVE_MERGE_PANO));
     assertEquals(0, DriveModes.driveTimerSeconds(DriveModes.DRIVE_MERGE_DETAIL));
     assertEquals(0, DriveModes.driveTimerSeconds(DriveModes.DRIVE_MERGE_PANO));
+  }
+
+  @Test
+  public void videoIsTheLastStopAndNothingElse() {
+    assertEquals(10, DriveModes.DRIVE_VIDEO);
+    assertEquals("VIDEO", DriveModes.DRIVES[DriveModes.DRIVE_VIDEO]);
+    assertFalse(DriveModes.isMerge(DriveModes.DRIVE_VIDEO));
+    assertFalse(DriveModes.isHiRes(DriveModes.DRIVE_VIDEO));
+    assertEquals(0, DriveModes.driveTimerSeconds(DriveModes.DRIVE_VIDEO));
+    for (int d = 0; d < DriveModes.DRIVES.length; d++)
+      assertEquals("isVideo(" + d + ")", d == DriveModes.DRIVE_VIDEO, DriveModes.isVideo(d));
   }
 }

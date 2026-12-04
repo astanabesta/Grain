@@ -474,8 +474,9 @@ public class ExposureAndRecipeTest {
 
   @Test
   public void driveModeHelpersCoverEveryDialStopWithoutRecursing() {
-    assertEquals(10, DriveModes.DRIVES.length);
+    assertEquals(11, DriveModes.DRIVES.length);
     for (int d = 0; d < DriveModes.DRIVES.length; d++) {
+      assertEquals("isVideo(" + d + ")", d == DriveModes.DRIVE_VIDEO, DriveModes.isVideo(d));
       boolean hiRes = DriveModes.isHiRes(d);
       boolean expectedHiRes =
           d == DriveModes.DRIVE_HIRES_36

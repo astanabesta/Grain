@@ -3,7 +3,32 @@
 - **Android (`Grain-vVERSION.apk`):** Install directly via **MENU → SET UP → APP UPDATE** (on `v0.8.9+`) or download **`Grain-vVERSION.apk`** below and tap once to update in-place (keeps all LUTs, recipes, tunings, and photos). Still the lean build — ~5.4 MB, everything fully offline.
 - **iOS (`Grain-iOS-vVERSION.ipa` — Free Sideload):** unchanged this round (sideload instructions as before).
 
-### What's new in v0.9.46 — a tour the first time you open the app
+### What's new in v0.9.47 — video mode (Android)
+
+- **`DRIVE` has a new stop: `VIDEO`.** Turn the drive dial to `VIDEO` and the shutter starts and
+  stops a clip. What you see is what is recorded: the viewfinder draws every frame into the
+  encoder with the same film look, the same crop and the same zoom, so a clip looks like the photo
+  you would have taken.
+- **Sound is on by default.** The first clip asks for the microphone. If you decline, clips still
+  record — silently — and are tagged `MUTED`.
+- **Sizes:** `1080p` (default) or `4K`, 30 fps; frame shapes `BODY` (9:16), `4:3` and `1:1`; `H.264`
+  (default) or `HEVC`. If the phone has no HEVC encoder the clip is H.264, and if it refuses 4K the
+  clip is 1080p — the receipt says which.
+- **A `VIDEO` tab appears in `MENU`** (only while `DRIVE` is `VIDEO`) with thirteen rows: video
+  quality, frame shape, bitrate, codec, stabilization, flicker reduction, microphone, microphone
+  tuning, noise reduction, auto gain, audio quality, clip limit and rec lamp.
+- **Clips stop and save themselves at the clip limit** — `5:00` by default (`3:00` and `1:00` are
+  the other choices).
+- **While recording:** a red frame around the picture, a blinking red lamp (the `REC LAMP` row turns
+  it off) and a `REC` pill with the elapsed time and the limit — it counts down in the last 30
+  seconds. The film dial, `DRIVE`, quality, camera, aspect ratio, rotation, `Q` and the blackout
+  viewfinder lock; shutter, ISO, EV, focus and zoom stay live.
+- **Clips live in the roll** with a play badge and their length, play back with a scrub bar (in
+  `PLAY` and on the gallery page), keep a capture receipt (`DISP`), and can be saved to
+  `Movies/Grain` or shared.
+- **iOS is unchanged this round** (stills only).
+
+### Previously in v0.9.46 — a tour the first time you open the app
 
 - **The first-run tour grew three steps.** After the intro you now meet the camera before you use
   it: tap the numbered markers on the camera back to learn each control, turn a **working film

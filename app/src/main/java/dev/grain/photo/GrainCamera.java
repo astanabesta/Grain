@@ -24,7 +24,9 @@ import org.json.*;
 /**
  * Native Camera2 still engine. ISP recipes use direct capture requests (approach inspected in
  * Zircon Cinema). Fujifilm recipes capture RAW_SENSOR plus the phone's own JPEG for reference and
- * hand the RAW to the on-device developer. No video engine, P010 routing or JPEG color filter.
+ * hand the RAW to the on-device developer. Video is not captured here: the preview stream itself is
+ * what the GPU viewfinder draws into the video encoder, so this engine only has to shape the
+ * preview (size, frame rate, stabilisation, flicker) for it. No P010 routing or JPEG color filter.
  */
 public final class GrainCamera {
   public interface Listener {
@@ -41,6 +43,12 @@ public final class GrainCamera {
 
     /** The preview's live exposure and focus state, a few times a second (main thread). */
     void meter(Meter meter);
+
+    /**
+     * The camera would not open the larger preview stream that was asked for and is using the
+     * standard one instead (main thread). {@code longEdge} is the stream's long side in pixels.
+     */
+    default void previewDowngraded(int longEdge) {}
   }
 
   /** What the phone's auto exposure and autofocus are doing in the preview right now. */
@@ -228,6 +236,16 @@ public final class GrainCamera {
   private ImageReader jpegReader;
   private Surface previewSurface;
   private Size jpegSize, previewSize;
+  /** The preview stream the next open() should ask for: long edge in pixels and picture aspect. */
+  private int previewLongEdge = 1920;
+  private double previewAspect;
+  /** The largest preview long edge this camera has accepted so far. */
+  private int previewMaxLongEdge = Integer.MAX_VALUE;
+  private StreamConfigurationMap streamMap;
+  /** Video mode: the preview request is shaped for recording (frame rate, flicker, stabilisation). */
+  private volatile boolean videoMode;
+  private volatile boolean videoStabilization = true;
+  private volatile int videoAntibanding = CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_AUTO;
   private int sensorRotation;
   private boolean front;
   private volatile boolean closed = true;
@@ -480,8 +498,14 @@ public final class GrainCamera {
       StreamConfigurationMap streams =
           chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
       if (streams == null) throw new Exception("No public camera stream map");
+      streamMap = streams;
       jpegSize = chooseJpeg(streams.getOutputSizes(ImageFormat.JPEG), maximumResolution);
-      previewSize = choosePreview(streams.getOutputSizes(SurfaceTexture.class), jpegSize);
+      previewSize =
+          choosePreview(
+              streams.getOutputSizes(SurfaceTexture.class),
+              jpegSize,
+              previewLongEdge,
+              previewAspect);
       jpegReader =
           ImageReader.newInstance(jpegSize.getWidth(), jpegSize.getHeight(), ImageFormat.JPEG, 2);
       jpegReader.setOnImageAvailableListener(
@@ -619,21 +643,73 @@ public final class GrainCamera {
     return best == null ? smallest : best;
   }
 
-  private static Size choosePreview(Size[] sizes, Size photo) throws Exception {
+  /**
+   * Picks the preview stream: at most {@code longEdge} pixels on its long side, as close as it can
+   * to {@code portraitAspect} (the picture on a phone held upright; 0 follows the photo's sensor)
+   * and to about 1.6 MP at 1920 (scaled with the long edge). Falls back to the classic choice when
+   * the camera has nothing that large.
+   */
+  private static Size choosePreview(Size[] sizes, Size photo, int longEdge, double portraitAspect)
+      throws Exception {
     if (sizes == null || sizes.length == 0) throw new Exception("Preview unavailable");
-    double desired = (double) photo.getWidth() / photo.getHeight(), score = Double.MAX_VALUE;
-    Size best = sizes[0];
+    double desired = (double) photo.getWidth() / photo.getHeight();
+    // stream sizes are listed in the sensor's own orientation (width first): turn the upright
+    // picture aspect around so 9:16 asks for the 16:9 stream, 3:4 for 4:3, 1:1 for 1:1
+    if (portraitAspect > 0) desired = portraitAspect >= 1 ? portraitAspect : 1 / portraitAspect;
+    double target = 1_600_000.0 * (longEdge / 1920.0) * (longEdge / 1920.0);
+    double score = Double.MAX_VALUE;
+    Size best = null;
     for (Size s : sizes) {
-      if (s.getWidth() > 1920 || s.getHeight() > 1920) continue;
+      if (s.getWidth() > longEdge || s.getHeight() > longEdge) continue;
       double next =
           Math.abs((double) s.getWidth() / s.getHeight() - desired) * 100
-              + Math.abs((long) s.getWidth() * s.getHeight() - 1_600_000) / 1_600_000.0;
+              + Math.abs((long) s.getWidth() * s.getHeight() - target) / target;
       if (next < score) {
         score = next;
         best = s;
       }
     }
-    return best;
+    if (best != null) return best;
+    if (longEdge == 1920 && portraitAspect <= 0) return sizes[0];
+    return choosePreview(sizes, photo, 1920, 0);
+  }
+
+  /**
+   * The preview stream the next {@link #open} should ask for. {@code longEdge} is the longest side
+   * in pixels (1920 by default, 3840 for 4K video); {@code portraitAspect} is the picture's width ÷
+   * height with the phone upright (9:16, 3:4, 1:1), or 0 to follow the photo's sensor.
+   */
+  public void setPreviewRequest(int longEdge, double portraitAspect) {
+    previewLongEdge = Math.max(1920, Math.min(longEdge, previewMaxLongEdge));
+    previewAspect = previewLongEdge > 1920 && portraitAspect > 0 ? portraitAspect : 0;
+  }
+
+  /** The long side of the preview stream the next open will ask for. */
+  public int previewLongEdge() {
+    return previewLongEdge;
+  }
+
+  /**
+   * Shapes the preview request for video: steady frame rate, flicker reduction and stabilisation.
+   * The photo path is untouched.
+   */
+  public void setVideoMode(boolean on, boolean stabilization, int antibanding) {
+    boolean changed =
+        videoMode != on || videoStabilization != stabilization || videoAntibanding != antibanding;
+    videoMode = on;
+    videoStabilization = stabilization;
+    videoAntibanding = antibanding;
+    Handler h = handler;
+    if (changed && h != null && !closed)
+      h.post(
+          () -> {
+            if (session != null && !inFlight)
+              try {
+                repeat();
+              } catch (Exception e) {
+                postError("Camera settings rejected: " + e.getMessage());
+              }
+          });
   }
 
   @SuppressWarnings("deprecation")
@@ -673,6 +749,24 @@ public final class GrainCamera {
             @Override
             public void onConfigureFailed(CameraCaptureSession s) {
               if (token != generation) return;
+              if (previewSize.getWidth() > 1920 || previewSize.getHeight() > 1920) {
+                // The phone will not run preview + capture with the 4K video stream. Keep the
+                // camera usable with the standard stream and tell the host.
+                previewMaxLongEdge = 1920;
+                previewLongEdge = 1920;
+                previewAspect = 0;
+                try {
+                  previewSize =
+                      choosePreview(streamMap.getOutputSizes(SurfaceTexture.class), jpegSize, 1920, 0);
+                } catch (Exception e) {
+                  postError("Preview unavailable: " + e.getMessage());
+                  return;
+                }
+                if (previewSurface != null) previewSurface.release();
+                main.post(() -> listener.previewDowngraded(1920));
+                createSession(token);
+                return;
+              }
               if (rawReader != null) {
                 // Keep the camera usable: retry without the RAW stream.
                 rawReader.close();
@@ -1062,11 +1156,53 @@ public final class GrainCamera {
     if (still) {
       set(b, CaptureRequest.JPEG_QUALITY, (byte) 97);
       set(b, CaptureRequest.JPEG_ORIENTATION, jpegOrientation());
-    }
-    // No video FPS lock, shutter-angle conversion, HLG, P010, or video stabilization requests.
+    } else applyVideo(b);
+    // No shutter-angle conversion, HLG, P010 or log requests.
     applied.put("warnings", new JSONArray(warnings));
     applied.put("compatibilityMode", safeMode);
     return applied;
+  }
+
+  /** Video-mode additions to the preview request; see {@link #setVideoMode}. */
+  private void applyVideo(CaptureRequest.Builder b) {
+    if (!videoMode) return;
+    int[] anti = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_ANTIBANDING_MODES);
+    if (anti != null && anti.length > 0)
+      set(
+          b,
+          CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
+          chooseMode(anti, videoAntibanding, CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_AUTO));
+    Range<Integer> fps = videoFpsRange();
+    if (fps != null) set(b, CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fps);
+    if (!videoStabilization) return;
+    int[] electronic =
+        chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES);
+    if (contains(electronic, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON)) {
+      set(
+          b,
+          CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+          CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON);
+      return;
+    }
+    int[] optical = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION);
+    if (contains(optical, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON))
+      set(
+          b,
+          CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+          CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON);
+  }
+
+  /** The steadiest frame-rate range that tops out at the video frame rate, or null. */
+  @SuppressWarnings("unchecked")
+  private Range<Integer> videoFpsRange() {
+    Range<Integer>[] ranges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+    if (ranges == null) return null;
+    Range<Integer> best = null;
+    for (Range<Integer> r : ranges) {
+      if (r == null || r.getUpper() != VideoSettings.FRAME_RATE) continue;
+      if (best == null || r.getLower() > best.getLower()) best = r;
+    }
+    return best;
   }
 
   /** RAW capture request: phone auto exposure/WB/focus, lens-shading map, reference JPEG. */

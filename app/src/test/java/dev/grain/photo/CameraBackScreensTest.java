@@ -178,6 +178,35 @@ public class CameraBackScreensTest {
           key(CameraBack.K_FLASH, 0);
           key(CameraBack.K_FLASH, 0);
         });
+    // VIDEO: the eleventh DRIVE stop, its OSD, and the VIDEO tab of the menu (thirteen rows).
+    Method setDrive = MainActivity.class.getDeclaredMethod("setDrive", int.class);
+    setDrive.setAccessible(true);
+    Method refreshMenu = MainActivity.class.getDeclaredMethod("refreshMenu");
+    refreshMenu.setAccessible(true);
+    Field menuTab = MainActivity.class.getDeclaredField("menuTab");
+    menuTab.setAccessible(true);
+    step("23-video-drive", () -> setDrive.invoke(activity, DriveModes.DRIVE_VIDEO));
+    step(
+        "24-video-menu",
+        () -> {
+          key(CameraBack.K_OK, 0);
+          menuTab.setInt(activity, 3);
+          refreshMenu.invoke(activity);
+        });
+    step(
+        "25-video-menu-4k-4-3",
+        () -> {
+          key(CameraBack.K_COMMAND, 1); // VIDEO QUALITY -> 4K
+          key(CameraBack.K_LEVER, CameraBack.LEVER_DOWN); // FRAME SHAPE
+          key(CameraBack.K_COMMAND, 1); // -> 4:3
+        });
+    step("26-video-menu-setup", () -> key(CameraBack.K_LEVER, CameraBack.LEVER_RIGHT));
+    step(
+        "27-video-osd",
+        () -> {
+          key(CameraBack.K_DISP, 0); // closes the menu
+          key(CameraBack.K_OK, 0); // and opens it again: the strip still has five tabs
+        });
     StringBuilder logs = new StringBuilder();
     for (ShadowLog.LogItem item : ShadowLog.getLogs())
       if (item.type >= Log.WARN || "Grain".equals(item.tag))
