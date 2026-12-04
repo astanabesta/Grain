@@ -2430,8 +2430,8 @@ final class CameraBack extends ViewGroup {
         p.clearShadowLayer();
         tag(c, "REC", rx + 5 * u, ry, 6.5f * u, true, 0xfff4f1e8);
       }
-      if (o.recording) tally(c, img);
-      if (o.video) recPill(c, img.centerX(), img.top + 8 * u);
+        if (o.recording) tally(c, img);
+        if (o.video) recPill(c, img.centerX(), img.top + 8 * u);
         c.restore();
         return;
       }
