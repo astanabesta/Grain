@@ -4374,7 +4374,9 @@ public final class MainActivity extends ComponentActivity
             p.setColor(0xff1d2733);
             c.drawRoundRect(12, 52, 308, 150, 8, 8, p);
             c.save();
-            c.clipRoundRect(12, 52, 308, 150, 8, 8);
+            android.graphics.Path frame = new android.graphics.Path();
+            frame.addRoundRect(12, 52, 308, 150, 8, 8, android.graphics.Path.Direction.CW);
+            c.clipPath(frame);
             p.setColor(0x44f7e9c8);
             c.drawCircle(250, 84, 22, p);
             p.setColor(0xff0e1217);
@@ -4487,7 +4489,7 @@ public final class MainActivity extends ComponentActivity
   /** Step 3 of the tour — a working film drum (drag or tap) plus a peek at the Film Lab. */
   private View onboardingFilmGuide() {
     LinearLayout box = column();
-    final int[] drag = {0};
+    final float[] drag = {0};
     View drum =
         new View(this) {
           final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
