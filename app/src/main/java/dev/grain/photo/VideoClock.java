@@ -12,10 +12,19 @@ final class VideoClock {
 
   private VideoClock() {}
 
-  /** Presentation time of a picture frame in microseconds; never negative. */
-  static long videoPtsUs(long frameNanos, long startNanos) {
+  /**
+   * Presentation time to hand the encoder for a picture frame, in nanoseconds: the frame's time
+   * measured from the first frame of the clip, never negative. Encoders pass this through as the
+   * frame's timestamp, so the clip starts at zero on every phone.
+   */
+  static long videoPtsNanos(long frameNanos, long startNanos) {
     if (startNanos <= 0 || frameNanos <= startNanos) return 0;
-    return (frameNanos - startNanos) / 1000L;
+    return frameNanos - startNanos;
+  }
+
+  /** An encoder's timestamp measured from its first one; never negative. */
+  static long relative(long ptsUs, long firstPtsUs) {
+    return Math.max(0, ptsUs - firstPtsUs);
   }
 
   /** Whether a microphone chunk belongs to the clip (the first picture has to exist first). */

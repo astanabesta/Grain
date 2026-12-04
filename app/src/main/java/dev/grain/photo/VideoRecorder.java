@@ -59,6 +59,8 @@ final class VideoRecorder {
     final boolean codecFallback;
     /** True when 4K was asked for but the phone's encoder only took 1080p. */
     final boolean sizeFallback;
+    /** Microphone channels in the file (0 when the clip is muted). */
+    final int audioChannels;
     final long sizeBytes;
 
     Clip(
@@ -72,6 +74,7 @@ final class VideoRecorder {
         String codec,
         boolean codecFallback,
         boolean sizeFallback,
+        int audioChannels,
         long sizeBytes) {
       this.file = file;
       this.durationMs = durationMs;
@@ -83,6 +86,7 @@ final class VideoRecorder {
       this.codec = codec;
       this.codecFallback = codecFallback;
       this.sizeFallback = sizeFallback;
+      this.audioChannels = audioChannels;
       this.sizeBytes = sizeBytes;
     }
   }
@@ -156,6 +160,7 @@ final class VideoRecorder {
   private final List<Sample> pending = new ArrayList<>();
   private final MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
   private volatile long videoStartNanos;
+  private long firstVideoPtsUs = -1;
   private long lastVideoPtsUs = -1, lastAudioInPtsUs = -1, lastAudioOutPtsUs = -1;
   private volatile long frames;
   private volatile boolean stopRequested, videoEos, audioEos, audioEosQueued, videoEosSignalled;
@@ -267,6 +272,12 @@ final class VideoRecorder {
     format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
     format.setInteger(MediaFormat.KEY_FRAME_RATE, VideoSettings.FRAME_RATE);
     format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+    try {
+      // no B-frames: frames leave the encoder in the order they went in, and a stop is not delayed
+      format.setInteger(MediaFormat.KEY_LATENCY, 1);
+    } catch (Throwable ignored) {
+      // optional
+    }
     if (withProfile) {
       try {
         format.setInteger(
@@ -333,32 +344,12 @@ final class VideoRecorder {
   @SuppressLint("MissingPermission") // the caller only asks for sound once RECORD_AUDIO is granted
   private void openAudio() {
     try {
-      int channels = settings.audioChannels();
-      int mask = channels == 2 ? AudioFormat.CHANNEL_IN_STEREO : AudioFormat.CHANNEL_IN_MONO;
-      int min = AudioRecord.getMinBufferSize(SAMPLE_RATE, mask, AudioFormat.ENCODING_PCM_16BIT);
-      if (min <= 0 && channels == 2) {
-        channels = 1;
-        mask = AudioFormat.CHANNEL_IN_MONO;
-        min = AudioRecord.getMinBufferSize(SAMPLE_RATE, mask, AudioFormat.ENCODING_PCM_16BIT);
-      }
-      if (min <= 0) throw new IllegalStateException("no microphone input for this phone");
-      AudioRecord record =
-          new AudioRecord.Builder()
-              .setAudioSource(audioSource())
-              .setAudioFormat(
-                  new AudioFormat.Builder()
-                      .setSampleRate(SAMPLE_RATE)
-                      .setChannelMask(mask)
-                      .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                      .build())
-              .setBufferSizeInBytes(Math.max(min * 2, SAMPLE_RATE * channels * 2 / 2))
-              .build();
-      if (record.getState() != AudioRecord.STATE_INITIALIZED) {
-        record.release();
-        throw new IllegalStateException("the microphone would not open");
-      }
+      int source = audioSource();
+      AudioRecord record = openRecord(source);
+      if (record == null && source != MediaRecorder.AudioSource.MIC)
+        record = openRecord(MediaRecorder.AudioSource.MIC); // RAW / CAMCORDER is not on every phone
+      if (record == null) throw new IllegalStateException("the microphone would not open");
       audioRecord = record;
-      audioChannels = channels;
       if (settings.noiseReduction() && NoiseSuppressor.isAvailable()) {
         try {
           suppressor = NoiseSuppressor.create(record.getAudioSessionId());
@@ -373,7 +364,7 @@ final class VideoRecorder {
         } catch (Throwable ignored) {
         }
       }
-      MediaFormat format = MediaFormat.createAudioFormat(MIME_AAC, SAMPLE_RATE, channels);
+      MediaFormat format = MediaFormat.createAudioFormat(MIME_AAC, SAMPLE_RATE, audioChannels);
       format.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
       format.setInteger(MediaFormat.KEY_BIT_RATE, settings.audioBitrate());
       format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384);
@@ -384,6 +375,42 @@ final class VideoRecorder {
       Log.w(TAG, "microphone unavailable; recording without sound", t);
       closeAudio();
       sound = false;
+    }
+  }
+
+  /** Opens the microphone with one audio source, or returns null when this phone does not offer it. */
+  @SuppressLint("MissingPermission") // the caller only asks for sound once RECORD_AUDIO is granted
+  private AudioRecord openRecord(int source) {
+    int channels = settings.audioChannels();
+    int mask = channels == 2 ? AudioFormat.CHANNEL_IN_STEREO : AudioFormat.CHANNEL_IN_MONO;
+    int min = AudioRecord.getMinBufferSize(SAMPLE_RATE, mask, AudioFormat.ENCODING_PCM_16BIT);
+    if (min <= 0 && channels == 2) {
+      channels = 1;
+      mask = AudioFormat.CHANNEL_IN_MONO;
+      min = AudioRecord.getMinBufferSize(SAMPLE_RATE, mask, AudioFormat.ENCODING_PCM_16BIT);
+    }
+    if (min <= 0) return null;
+    try {
+      AudioRecord record =
+          new AudioRecord.Builder()
+              .setAudioSource(source)
+              .setAudioFormat(
+                  new AudioFormat.Builder()
+                      .setSampleRate(SAMPLE_RATE)
+                      .setChannelMask(mask)
+                      .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                      .build())
+              .setBufferSizeInBytes(Math.max(min * 2, SAMPLE_RATE * channels))
+              .build();
+      if (record.getState() != AudioRecord.STATE_INITIALIZED) {
+        record.release();
+        return null;
+      }
+      audioChannels = channels;
+      return record;
+    } catch (Throwable t) {
+      Log.w(TAG, "microphone source " + source + " is not available", t);
+      return null;
     }
   }
 
@@ -486,7 +513,11 @@ final class VideoRecorder {
         if (!config && info.size > 0 && out != null) {
           out.position(info.offset);
           out.limit(info.offset + info.size);
-          info.presentationTimeUs = VideoClock.monotonic(info.presentationTimeUs, lastVideoPtsUs);
+          // measured from the encoder's first frame, in case it did not start at zero
+          if (firstVideoPtsUs < 0) firstVideoPtsUs = info.presentationTimeUs;
+          info.presentationTimeUs =
+              VideoClock.monotonic(
+                  VideoClock.relative(info.presentationTimeUs, firstVideoPtsUs), lastVideoPtsUs);
           lastVideoPtsUs = info.presentationTimeUs;
           write(videoTrack, out);
         }
@@ -604,7 +635,7 @@ final class VideoRecorder {
       byte[] copy = new byte[info.size];
       buffer.get(copy);
       pending.add(new Sample(track, copy, info.flags, info.presentationTimeUs));
-      if (track == videoTrack && pending.size() >= 300) {
+      if (track == videoTrack && pending.size() >= 90) {
         // the microphone never produced a track (it can fail after it has opened): stop waiting
         sound = false;
         startMuxer();
@@ -670,6 +701,7 @@ final class VideoRecorder {
     boolean smaller = sizeFallback;
     boolean limit = hitLimit;
     int w = width, h = height;
+    int channels = audioSamples == 0 ? 0 : audioChannels;
     release();
     if (ok && output.isFile() && output.length() > 0) {
       Clip clip =
@@ -684,6 +716,7 @@ final class VideoRecorder {
               usedCodec,
               fellBack,
               smaller,
+              channels,
               output.length());
       main.post(() -> listener.onClipSaved(clip));
     } else {
@@ -735,6 +768,10 @@ final class VideoRecorder {
       gainControl = null;
     }
     if (audioRecord != null) {
+      try {
+        audioRecord.stop(); // unblocks a read the microphone thread may still be waiting on
+      } catch (Throwable ignored) {
+      }
       try {
         audioRecord.release();
       } catch (Throwable ignored) {

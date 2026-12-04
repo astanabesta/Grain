@@ -12,10 +12,22 @@ public class VideoClockTest {
   @Test
   public void pictureTimestampsStartAtZeroAndNeverGoBackwards() {
     long start = 1_000_000_000_000L;
-    assertEquals(0, VideoClock.videoPtsUs(start, start));
-    assertEquals(0, VideoClock.videoPtsUs(start - 5_000_000L, start));
-    assertEquals(33_333, VideoClock.videoPtsUs(start + 33_333_333L, start));
-    assertEquals(0, VideoClock.videoPtsUs(5_000L, 0));
+    assertEquals(0, VideoClock.videoPtsNanos(start, start));
+    assertEquals(0, VideoClock.videoPtsNanos(start - 5_000_000L, start));
+    assertEquals(33_333_333L, VideoClock.videoPtsNanos(start + 33_333_333L, start));
+    assertEquals(0, VideoClock.videoPtsNanos(5_000L, 0));
+  }
+
+  @Test
+  public void encoderTimestampsAreMeasuredFromTheirFirstOne() {
+    // an encoder that starts at zero is left alone
+    assertEquals(0, VideoClock.relative(0, 0));
+    assertEquals(33_333, VideoClock.relative(33_333, 0));
+    // one that passes the frame clock through starts at zero as well
+    long first = 812_345_678_901L;
+    assertEquals(0, VideoClock.relative(first, first));
+    assertEquals(66_667, VideoClock.relative(first + 66_667, first));
+    assertEquals(0, VideoClock.relative(first - 10, first));
   }
 
   @Test

@@ -103,8 +103,10 @@ final class CameraBack extends ViewGroup {
     boolean recording;
     /** Elapsed and limit of the current clip, in seconds. */
     int recSeconds, recLimitSeconds;
-    /** Extra tag under the drive tag: the video resolution when it is not the default. */
+    /** Extra tag under the drive tag: 4K when the clip is not the default size. */
     String videoTag = "";
+    /** The video resolution shown as a boxed tag on the top line (1080p or 4K). */
+    String videoQuality = "";
     /** True while a tripod super-resolution sequence is running: draws the phase guide. */
     boolean hiResGuide;
     /** The sub-pixel phase cells the frames have covered, as a bitmask over the 3x3 grid. */
@@ -2346,7 +2348,7 @@ final class CameraBack extends ViewGroup {
         t.setColor(0xffbdb9ad);
         c.drawText(limit, tx + w1 + gap, baseline, t);
       }
-      postInvalidateDelayed(500);
+      if (o.recording) postInvalidateDelayed(500); // the dot blinks only while recording
     }
 
     /** Left-aligned info tag at a baseline, optionally boxed; returns its width. */
@@ -2725,14 +2727,22 @@ final class CameraBack extends ViewGroup {
         text(c, o.film, x, yTop, fs, white, Paint.Align.LEFT);
         float xr = img.right - pad;
         xr -= battery(c, xr, yTop, fs, o.battery) + 6 * u;
-        xr -= text(c, o.frames, xr, yTop, fs, white, Paint.Align.RIGHT) + 7 * u;
-        xr -= text(c, o.ratio, xr, yTop, fs, white, Paint.Align.RIGHT) + 7 * u;
-        text(c, o.format, xr, yTop, fs, white, Paint.Align.RIGHT);
+        if (o.video) {
+          // [1080p] 30 H.264 — the clip's size, frame rate and codec
+          xr -= text(c, o.format, xr, yTop, fs, white, Paint.Align.RIGHT) + 7 * u;
+          xr -= text(c, String.valueOf(VideoSettings.FRAME_RATE), xr, yTop, fs, white, Paint.Align.RIGHT) + 7 * u;
+          t.setTextSize(fs);
+          tag(c, o.videoQuality, xr - (t.measureText(o.videoQuality) + 6 * u), yTop, fs, true, white);
+        } else {
+          xr -= text(c, o.frames, xr, yTop, fs, white, Paint.Align.RIGHT) + 7 * u;
+          xr -= text(c, o.ratio, xr, yTop, fs, white, Paint.Align.RIGHT) + 7 * u;
+          text(c, o.format, xr, yTop, fs, white, Paint.Align.RIGHT);
+        }
         boolean sideLeft = img.left >= 90 * u;
         float ix = sideLeft ? img.left - 82 * u : img.left + pad;
         float iy = bandTop ? img.top + pad + fs : yTop + fs * 2.1f;
         for (String icon : o.icons) {
-          tag(c, icon, ix, iy, fs * .92f, true, white);
+          tag(c, icon, ix, iy, fs * .92f, true, "MUTED".equals(icon) ? ORANGE : white);
           iy += fs * 1.85f;
         }
         float hw = 66 * u * k, hh = 34 * u * k;

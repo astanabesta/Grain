@@ -1,6 +1,6 @@
-## Grain Photo vVERSION — Wi-Fi Remote Viewfinder (phone side)
+## Grain Photo vVERSION — video mode (Android)
 
-- **Android (`Grain-vVERSION.apk`):** Install directly via **MENU → SET UP → APP UPDATE** (on `v0.8.9+`) or download **`Grain-vVERSION.apk`** below and tap once to update in-place (keeps all LUTs, recipes, tunings, and photos). Still the lean build — ~5.4 MB, everything fully offline.
+- **Android (`Grain-vVERSION.apk`):** Install directly via **MENU → SET UP → APP UPDATE** (on `v0.8.9+`) or download **`Grain-vVERSION.apk`** below and tap once to update in-place (keeps all LUTs, recipes, tunings, and photos). Still the lean build — ~5.6 MB, everything fully offline.
 - **iOS (`Grain-iOS-vVERSION.ipa` — Free Sideload):** unchanged this round (sideload instructions as before).
 
 ### What's new in v0.9.47 — video mode (Android)
@@ -21,8 +21,9 @@
   the other choices).
 - **While recording:** a red frame around the picture, a blinking red lamp (the `REC LAMP` row turns
   it off) and a `REC` pill with the elapsed time and the limit — it counts down in the last 30
-  seconds. The film dial, `DRIVE`, quality, camera, aspect ratio, rotation, `Q` and the blackout
-  viewfinder lock; shutter, ISO, EV, focus and zoom stay live.
+  seconds. The film dial, `DRIVE`, quality, camera, aspect ratio, rotation, `Q`, the image-quality
+  menu and the blackout viewfinder lock, so a clip keeps the look it started with; shutter, ISO,
+  EV, focus and zoom stay live.
 - **Clips live in the roll** with a play badge and their length, play back with a scrub bar (in
   `PLAY` and on the gallery page), keep a capture receipt (`DISP`), and can be saved to
   `Movies/Grain` or shared.

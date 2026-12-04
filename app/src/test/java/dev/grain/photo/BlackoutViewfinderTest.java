@@ -1,5 +1,6 @@
 package dev.grain.photo;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -188,7 +189,7 @@ public class BlackoutViewfinderTest {
   }
 
   @Test
-  public void mainActivityOpensCleanlyAndCyclesThroughEveryDriveMode() {
+  public void mainActivityOpensCleanlyAndCyclesThroughEveryDriveMode() throws Exception {
     Context app = RuntimeEnvironment.getApplication();
     app.getSharedPreferences("grain", Context.MODE_PRIVATE)
         .edit()
@@ -207,9 +208,50 @@ public class BlackoutViewfinderTest {
     }
     activity.key(CameraBack.K_Q, 0);
     activity.key(CameraBack.K_Q, 0);
+
+    // VIDEO: the menu gains its tab, its rows change the clip's shape, and the shutter asks for
+    // what a clip needs instead of taking a photo. None of it may crash without a camera.
+    for (int i = 0; i < MainActivity.DRIVES.length - 1; i++) {
+      activity.key(CameraBack.K_DRIVE, 0);
+    }
+    activity.key(CameraBack.K_OK, 0); // MENU
+    // The strip must list the VIDEO tab where its rows are: I.Q., AF, SHOOT, SET UP, VIDEO.
+    assertArrayEquals(
+        new String[] {"I.Q.", "AF", "SHOOT", "SET UP", "VIDEO"},
+        (String[]) menuMethod("menuTabs").invoke(activity));
+    for (int i = 0; i < 4; i++) activity.key(CameraBack.K_LEVER, CameraBack.LEVER_RIGHT);
+    assertEquals("VIDEO QUALITY", firstRow(activity, 4));
+    assertEquals("SOUNDS", firstRow(activity, 3));
+    activity.key(CameraBack.K_COMMAND, 1); // VIDEO QUALITY -> 4K
+    activity.key(CameraBack.K_LEVER, CameraBack.LEVER_DOWN); // FRAME SHAPE
+    activity.key(CameraBack.K_COMMAND, 1); // -> 4:3
+    activity.key(CameraBack.K_LEVER, CameraBack.LEVER_DOWN); // BITRATE
+    activity.key(CameraBack.K_LEVER, CameraBack.LEVER_DOWN); // CODEC
+    activity.key(CameraBack.K_COMMAND, 1); // -> HEVC
+    activity.key(CameraBack.K_SHUTTER, 0); // no camera permission here: explains, does not record
+    activity.key(CameraBack.K_DISP, 0); // closes the menu
+    activity.key(CameraBack.K_SHUTTER, 0);
     assertFalse(activity.startupFailed);
 
     controller.pause().stop().destroy();
+  }
+
+  private static java.lang.reflect.Method menuMethod(String name) throws Exception {
+    java.lang.reflect.Method m = MainActivity.class.getDeclaredMethod(name);
+    m.setAccessible(true);
+    return m;
+  }
+
+  /** The name of the first row of a menu tab, or {@code null} when the menu is not open. */
+  private static String firstRow(MainActivity activity, int tab) throws Exception {
+    java.lang.reflect.Method items = MainActivity.class.getDeclaredMethod("menuItems", int.class);
+    items.setAccessible(true);
+    Object list = items.invoke(activity, tab);
+    if (!(list instanceof java.util.List) || ((java.util.List<?>) list).isEmpty()) return null;
+    Object item = ((java.util.List<?>) list).get(0);
+    java.lang.reflect.Field name = item.getClass().getDeclaredField("name");
+    name.setAccessible(true);
+    return (String) name.get(item);
   }
 
   private static void dispatchTap(View target, float x, float y) {

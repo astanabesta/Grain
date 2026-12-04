@@ -73,7 +73,8 @@ Every exposure saves a machine-readable **JSON receipt** documenting what was re
 
 ### Android (`Grain-v*.apk`)
 1. Open the [**latest release**](https://github.com/astanabesta/Grain/releases/latest), download **`Grain-v*.apk`**, and install it.
-2. Grant **Camera** permission on first launch (the only runtime permission Grain requests).
+2. Grant **Camera** permission on first launch. Grain also asks for **Microphone** the first time
+   you record a clip; declining it is fine — clips record without sound and are tagged `MUTED`.
 3. Follow the 7-step **Intro Guide** — it now includes a camera-back tour, a hands-on film
    dial, and a photos walkthrough (replayable anytime via `MENU → SET UP → INTRO GUIDE`).
 
@@ -187,7 +188,8 @@ Full mathematical derivations and calibration measurements are documented in **[
 ## Privacy & Storage
 
 - **100% on-device imaging.** Photos, DNGs, LUTs, and tuning preferences never leave your phone.
-- **Minimal permissions.** Only `CAMERA` (runtime) and `INTERNET` / `REQUEST_INSTALL_PACKAGES` (used exclusively to check `api.github.com/repos/astanabesta/Grain/releases` for app updates and install SHA-256-verified release APKs when you choose).
+- **Minimal permissions.** Only `CAMERA` and `RECORD_AUDIO` (runtime, the latter only for sound in
+  clips) and `INTERNET` / `REQUEST_INSTALL_PACKAGES` (used exclusively to check `api.github.com/repos/astanabesta/Grain/releases` for app updates and install SHA-256-verified release APKs when you choose).
 - **No GPS metadata.** Grain never requests location permissions and strips GPS tags from cropped outputs.
 - **Atomic private gallery.** Captures write atomically to app-private storage and copy to `Pictures/Grain` via `MediaStore` only when you tap **Save**.
 

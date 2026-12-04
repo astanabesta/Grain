@@ -190,7 +190,7 @@ public class CameraBackScreensTest {
         "24-video-menu",
         () -> {
           key(CameraBack.K_OK, 0);
-          menuTab.setInt(activity, 3);
+          menuTab.setInt(activity, 4); // I.Q., AF, SHOOT, SET UP, VIDEO
           refreshMenu.invoke(activity);
         });
     step(
@@ -200,13 +200,9 @@ public class CameraBackScreensTest {
           key(CameraBack.K_LEVER, CameraBack.LEVER_DOWN); // FRAME SHAPE
           key(CameraBack.K_COMMAND, 1); // -> 4:3
         });
-    step("26-video-menu-setup", () -> key(CameraBack.K_LEVER, CameraBack.LEVER_RIGHT));
-    step(
-        "27-video-osd",
-        () -> {
-          key(CameraBack.K_DISP, 0); // closes the menu
-          key(CameraBack.K_OK, 0); // and opens it again: the strip still has five tabs
-        });
+    step("26-video-menu-setup", () -> key(CameraBack.K_LEVER, CameraBack.LEVER_LEFT));
+    step("27-video-osd", () -> key(CameraBack.K_DISP, 0)); // closes the menu: the OSD shows 4K
+    step("28-video-menu-again", () -> key(CameraBack.K_OK, 0)); // the strip still has five tabs
     StringBuilder logs = new StringBuilder();
     for (ShadowLog.LogItem item : ShadowLog.getLogs())
       if (item.type >= Log.WARN || "Grain".equals(item.tag))

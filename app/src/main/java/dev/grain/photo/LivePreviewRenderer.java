@@ -162,6 +162,10 @@ final class LivePreviewRenderer implements GLSurfaceView.Renderer {
   private EGLSurface videoEglSurface;
   private Surface videoWindow;
   private int videoW, videoH;
+  /** The first frame drawn into the current encoder surface: the clip's zero. */
+  private long videoStartNanos;
+  /** The camera timestamp of the last frame drawn into the encoder. */
+  private long lastVideoFrameStamp = Long.MIN_VALUE;
   private volatile boolean videoAttached;
 
   LivePreviewRenderer(GLSurfaceView view, Callback callback) {
@@ -307,15 +311,20 @@ final class LivePreviewRenderer implements GLSurfaceView.Renderer {
   public void onDrawFrame(GL10 gl) {
     if (broken || !surfaceLive) return;
     try {
+      long frameStamp;
       try {
         surface.updateTexImage();
         surface.getTransformMatrix(texMatrix);
+        frameStamp = surface.getTimestamp();
       } catch (Throwable t) {
         return; // no frame yet
       }
       if (pendingLut != null || pendingSize == 0) uploadLut();
       drawScene(viewW, viewH);
-      if (videoAttached) {
+      // The view redraws on every vsync, the camera delivers fewer frames: only a frame the camera
+      // has not sent before goes into the clip. (A HAL that reports no timestamp is taken at face value.)
+      if (videoAttached && (frameStamp == 0 || frameStamp != lastVideoFrameStamp)) {
+        lastVideoFrameStamp = frameStamp;
         try {
           drawVideoFrame();
         } catch (Throwable t) {
@@ -519,6 +528,8 @@ final class LivePreviewRenderer implements GLSurfaceView.Renderer {
     videoWindow = surface;
     videoW = width;
     videoH = height;
+    videoStartNanos = 0;
+    lastVideoFrameStamp = Long.MIN_VALUE;
     videoAttached = true;
   }
 
@@ -553,6 +564,7 @@ final class LivePreviewRenderer implements GLSurfaceView.Renderer {
     EGLSurface prevDraw = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW);
     EGLSurface prevRead = EGL14.eglGetCurrentSurface(EGL14.EGL_READ);
     long nanos = System.nanoTime();
+    if (videoStartNanos == 0) videoStartNanos = nanos;
     boolean swapped;
     try {
       if (!EGL14.eglMakeCurrent(display, target, target, context))
@@ -561,7 +573,8 @@ final class LivePreviewRenderer implements GLSurfaceView.Renderer {
       GLES30.glClearColor(0f, 0f, 0f, 1f);
       GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT);
       drawScene(viewW, viewH);
-      EGLExt.eglPresentationTimeANDROID(display, target, nanos);
+      // the clip's first frame is zero, so the file starts at zero whatever the encoder does with it
+      EGLExt.eglPresentationTimeANDROID(display, target, VideoClock.videoPtsNanos(nanos, videoStartNanos));
       swapped = EGL14.eglSwapBuffers(display, target);
     } finally {
       // the viewfinder's own surface must be current again before GLSurfaceView swaps it
