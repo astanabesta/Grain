@@ -3,6 +3,20 @@
 - **Android (`Grain-vVERSION.apk`):** Install directly via **MENU → SET UP → APP UPDATE** (on `v0.8.9+`) or download **`Grain-vVERSION.apk`** below and tap once to update in-place (keeps all LUTs, recipes, tunings, and photos). Still the lean build — ~5.6 MB, everything fully offline.
 - **iOS (`Grain-iOS-vVERSION.ipa` — Free Sideload):** unchanged this round (sideload instructions as before).
 
+### What's new in v0.9.50 — real 4K video (Android)
+
+- **Clips were not really 4K.** With `VIDEO QUALITY` on `4K` the camera asked for a 4K stream
+  together with the still-capture streams, a combination most phones refuse. The camera then fell
+  back to a 1080p stream for the rest of the session, and the clip was 1080p (with a
+  `4K STREAM UNAVAILABLE` message when the phone refused the combination). A 4K video session is
+  now the 4K stream on its own, so it opens.
+- **The quality tag is honest.** `4K` shows in the viewfinder and on the clip only while the camera
+  really runs a 4K stream and the clip really is 4K. If the phone or its encoder cannot do 4K, the
+  clip is 1080p, a message says so, and the receipt records the stream the clip was drawn from
+  (`source`).
+- **4K encoders are given the level 4K needs** (H.264 and HEVC level 5.1), which some phones
+  require before they accept a 4K frame.
+
 ### What's new in v0.9.49 — clips fill the frame, the right way up (Android)
 
 - **A clip recorded with the phone turned sideways came out as a small, sideways picture with a

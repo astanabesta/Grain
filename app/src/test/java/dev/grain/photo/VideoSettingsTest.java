@@ -135,6 +135,19 @@ public class VideoSettingsTest {
   }
 
   @Test
+  public void fourKIsOnlyHonestOnAFourKStream() {
+    VideoSettings v = new VideoSettings();
+    assertFalse("1080p never claims 4K", v.is4KFor(2160));
+    v.set(VideoSettings.QUALITY, "4K");
+    assertTrue(v.is4K());
+    assertFalse("no stream open", v.is4KFor(0));
+    assertFalse("a 1080p stream is not 4K", v.is4KFor(1080));
+    assertFalse("a 1440p stream is not 4K", v.is4KFor(1440));
+    assertTrue("a 4K 16:9 stream (3840 × 2160)", v.is4KFor(2160));
+    assertTrue("a 4K 4:3 stream (3840 × 2880)", v.is4KFor(2880));
+  }
+
+  @Test
   public void aspectAndLabelsTrackTheShape() {
     VideoSettings v = new VideoSettings();
     assertEquals(9.0 / 16, v.portraitAspect(), 1e-9);

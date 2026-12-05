@@ -284,6 +284,14 @@ final class VideoRecorder {
             MIME_HEVC.equals(mime)
                 ? MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
                 : MediaCodecInfo.CodecProfileLevel.AVCProfileHigh);
+        if (Math.max(width, height) > 1920) {
+          // 4K needs level 5.1; left unnamed, some encoders refuse the format outright
+          format.setInteger(
+              MediaFormat.KEY_LEVEL,
+              MIME_HEVC.equals(mime)
+                  ? MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51
+                  : MediaCodecInfo.CodecProfileLevel.AVCLevel51);
+        }
       } catch (Throwable ignored) {
         // some encoders do not publish profiles; the default is fine
       }

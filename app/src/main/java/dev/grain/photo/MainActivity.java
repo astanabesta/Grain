@@ -359,7 +359,7 @@ public final class MainActivity extends ComponentActivity
   private int previewSettleTries;
   /** The settings and film the current clip was started with (they cannot change mid-clip). */
   private Map<String, String> recSettings;
-  private String recFilm = "", recRatio = "";
+  private String recFilm = "", recRatio = "", recSource = "";
   private final Runnable recTick = this::tickRecording;
   private final Runnable previewSettle = this::settlePreviewRequest;
 
@@ -6566,7 +6566,7 @@ public final class MainActivity extends ComponentActivity
     o.recording = recorder != null && !recStopping;
     o.recSeconds = recorder == null ? 0 : (int) ((SystemClock.uptimeMillis() - recStartMs) / 1000L);
     o.recLimitSeconds = video.clipLimitSeconds();
-    boolean uhd = video.is4K() && previewCap >= 3840;
+    boolean uhd = uhdStream();
     o.videoQuality = videoDrive ? (uhd ? "4K" : "1080p") : "";
     o.videoTag = videoDrive && uhd ? "4K" : "";
     if (videoDrive) o.icons.add(video.microphone() && micAllowed() ? "MIC" : "MUTED");
@@ -7439,6 +7439,11 @@ public final class MainActivity extends ComponentActivity
     syncVideoCamera(true);
   }
 
+  /** True when the camera is really running a 4K video stream, not merely being asked for one. */
+  private boolean uhdStream() {
+    return previewCap >= 3840 && camera != null && video.is4KFor(camera.previewShortEdge());
+  }
+
   /**
    * Tells the camera what the preview stream is for. 4K video wants a 3840-pixel stream shaped
    * like the frame; everything else keeps the photo preview. The camera is only reopened when the
@@ -8269,7 +8274,11 @@ public final class MainActivity extends ComponentActivity
     // the 4K camera stream, so a phone that refused it records 1080p and the receipt says so.
     VideoSettings effective = new VideoSettings();
     effective.fromMap(video.toMap());
-    if (video.is4K() && previewCap < 3840) effective.set(VideoSettings.QUALITY, "1080p");
+    // The clip is drawn from the preview stream, so 4K is only honest when the camera really runs
+    // a 4K stream. Otherwise the clip is 1080p and says so, rather than an upscaled "4K" file.
+    boolean wanted4K = video.is4K();
+    if (wanted4K && !uhdStream()) effective.set(VideoSettings.QUALITY, "1080p");
+    recSource = camera.previewStreamLabel();
     recSettings = effective.toMap();
     recFilm = Recipe.ALL[recipe].name;
     // The viewfinder's surface never turns with the phone: it turns the picture inside itself so
@@ -8312,6 +8321,8 @@ public final class MainActivity extends ComponentActivity
     recStartMs = SystemClock.uptimeMillis();
     // the recorder may have settled for 1080p: its own size is what the encoder surface takes
     previewRenderer.setVideoSurface(surface, rec.width(), rec.height(), clipTurn, null);
+    if (wanted4K && !effective.is4K())
+      back.toast("4K STREAM UNAVAILABLE", "this clip records at 1080p");
     if (sounds && sound != null) sound.play(MediaActionSound.START_VIDEO_RECORDING);
     stopMagnifier();
     shutter.setText("◉");
@@ -8373,6 +8384,7 @@ public final class MainActivity extends ComponentActivity
           .put("width", clip.width)
           .put("height", clip.height)
           .put("ratio", recRatio)
+          .put("source", recSource)
           .put("frameRate", VideoSettings.FRAME_RATE)
           .put("codec", clip.codec)
           .put("codecFallback", clip.codecFallback)
@@ -8406,7 +8418,12 @@ public final class MainActivity extends ComponentActivity
                   updateThumb();
                   if (back != null)
                     back.toast(
-                        limit ? "CLIP LIMIT " + video.clipLimitLabel() : "CLIP SAVED", line);
+                        clip.sizeFallback
+                            ? "4K ENCODER UNAVAILABLE · CLIP AT 1080P"
+                            : clip.codecFallback
+                                ? "HEVC ENCODER UNAVAILABLE · CLIP IN H.264"
+                                : limit ? "CLIP LIMIT " + video.clipLimitLabel() : "CLIP SAVED",
+                        line);
                 });
           } catch (Exception e) {
             if (clip.file.exists() && !clip.file.delete())
@@ -9398,6 +9415,8 @@ public final class MainActivity extends ComponentActivity
                     + " · "
                     + String.format(Locale.US, "%.1f MB", m.optLong("sizeBytes", 0) / 1048576.0))
             .put("look", m.optString("look"));
+        String source = m.optString("source");
+        if (!source.isEmpty()) v.put("source", source + " camera stream");
         if (m.optBoolean("hitLimit")) v.put("stopped", "at the clip limit");
         if (m.optBoolean("sizeFallback")) v.put("note", "4K was not available: recorded 1080p");
         return v.toString(2);

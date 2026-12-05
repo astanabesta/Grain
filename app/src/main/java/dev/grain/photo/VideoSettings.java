@@ -177,6 +177,14 @@ public final class VideoSettings {
     return get(key);
   }
 
+  /**
+   * Whether a clip can really be 4K: the quality is 4K and the camera runs a preview stream whose
+   * short side is at least the 4K short side (the clip is drawn from that stream).
+   */
+  public boolean is4KFor(int previewShortEdge) {
+    return is4K() && previewShortEdge >= SHORT_SIDE_4K;
+  }
+
   public boolean is4K() {
     return "4K".equals(get(QUALITY));
   }

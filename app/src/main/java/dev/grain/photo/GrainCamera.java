@@ -235,7 +235,8 @@ public final class GrainCamera {
   private CameraCharacteristics chars;
   private ImageReader jpegReader;
   private Surface previewSurface;
-  private Size jpegSize, previewSize;
+  private Size jpegSize;
+  private volatile Size previewSize;
   /** The preview stream the next open() should ask for: long edge in pixels and picture aspect. */
   private int previewLongEdge = 1920;
   private double previewAspect;
@@ -689,6 +690,18 @@ public final class GrainCamera {
     return previewLongEdge;
   }
 
+  /** The short side of the preview stream the camera is running, or 0 while it is closed. */
+  public int previewShortEdge() {
+    Size s = previewSize;
+    return s == null ? 0 : Math.min(s.getWidth(), s.getHeight());
+  }
+
+  /** The preview stream the camera is running, as "width × height", or "" while it is closed. */
+  public String previewStreamLabel() {
+    Size s = previewSize;
+    return s == null ? "" : s.getWidth() + " × " + s.getHeight();
+  }
+
   /**
    * Shapes the preview request for video: steady frame rate, flicker reduction and stabilisation.
    * The photo path is untouched.
@@ -719,8 +732,15 @@ public final class GrainCamera {
       if (surface == null) throw new Exception("Preview surface is not ready");
       surface.setDefaultBufferSize(previewSize.getWidth(), previewSize.getHeight());
       previewSurface = new Surface(surface);
-      List<Surface> outputs = new ArrayList<>(Arrays.asList(previewSurface, jpegReader.getSurface()));
-      if (rawReader != null) outputs.add(rawReader.getSurface());
+      List<Surface> outputs = new ArrayList<>();
+      outputs.add(previewSurface);
+      // A 4K video stream beside the JPEG/RAW capture streams is a combination many phones refuse:
+      // the session would fail and every clip would drop to 1080p ("4K STREAM UNAVAILABLE").
+      // Video takes no stills, so a session opened for 4K video is the preview alone.
+      if (!fourKVideoSession()) {
+        outputs.add(jpegReader.getSurface());
+        if (rawReader != null) outputs.add(rawReader.getSurface());
+      }
       device.createCaptureSession(
           outputs,
           new CameraCaptureSession.StateCallback() {
@@ -1465,10 +1485,24 @@ public final class GrainCamera {
     }
   }
 
+  /**
+   * True while the camera is shaped for a 4K video stream: such a session is the preview alone,
+   * because phones refuse a 4K preview beside the still-capture streams.
+   */
+  private boolean fourKVideoSession() {
+    Size s = previewSize;
+    return videoMode && s != null && (s.getWidth() > 1920 || s.getHeight() > 1920);
+  }
+
   public void capture(Snapshot snapshot) {
     Handler h = handler;
     if (h == null || closed) {
       postError("Camera is not ready");
+      return;
+    }
+    if (fourKVideoSession()) {
+      // the 4K video session has no still-capture stream
+      postError("Switch DRIVE to a photo mode to take a photo");
       return;
     }
     h.post(
@@ -2648,6 +2682,8 @@ public final class GrainCamera {
     generation++;
     opening = false;
     closing = true;
+    // the camera is no longer running a stream: never report the last one's size as current
+    previewSize = null;
     Handler h = handler;
     HandlerThread t = thread;
     handler = null;
