@@ -200,8 +200,7 @@ final class VideoRecorder {
     width = size[0];
     height = size[1];
     try {
-      videoEncoder = openVideoEncoder();
-      inputSurface = videoEncoder.createInputSurface();
+      videoEncoder = openVideoEncoder(); // also creates inputSurface
       muxer = new MediaMuxer(output.getPath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
     } catch (Throwable t) {
       Log.w(TAG, "could not start the video encoder", t);
@@ -303,15 +302,15 @@ final class VideoRecorder {
   private MediaCodec openVideoEncoder() throws IOException {
     String mime = settings.hevc() ? MIME_HEVC : MIME_AVC;
     try {
-      return configured(mime, videoFormat(mime, true));
+      return surfaceEncoder(mime, videoFormat(mime, true));
     } catch (Throwable withProfile) {
       try {
-        return configured(mime, videoFormat(mime, false));
+        return surfaceEncoder(mime, videoFormat(mime, false));
       } catch (Throwable plain) {
         if (!settings.hevc()) throw asIoException(plain);
         // No HEVC encoder on this phone: record H.264 and say so in the receipt.
         try {
-          MediaCodec fallback = configured(MIME_AVC, videoFormat(MIME_AVC, false));
+          MediaCodec fallback = surfaceEncoder(MIME_AVC, videoFormat(MIME_AVC, false));
           codecFallback = true;
           codec = "H.264";
           return fallback;
@@ -319,6 +318,34 @@ final class VideoRecorder {
           throw asIoException(h264);
         }
       }
+    }
+  }
+
+  /**
+   * A started video encoder that is fed from {@link #inputSurface}. The surface has to be created
+   * while the codec is configured and not yet started: {@code createInputSurface()} refuses to run
+   * in any other state ("valid only at Configured state; currently at Running state").
+   */
+  private MediaCodec surfaceEncoder(String mime, MediaFormat format) throws IOException {
+    MediaCodec encoder = MediaCodec.createEncoderByType(mime);
+    try {
+      encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+      inputSurface = encoder.createInputSurface();
+      encoder.start();
+      return encoder;
+    } catch (Throwable t) {
+      if (inputSurface != null) {
+        try {
+          inputSurface.release();
+        } catch (Throwable ignored) {
+        }
+        inputSurface = null;
+      }
+      try {
+        encoder.release();
+      } catch (Throwable ignored) {
+      }
+      throw asIoException(t);
     }
   }
 

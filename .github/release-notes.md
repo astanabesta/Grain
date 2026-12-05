@@ -3,7 +3,15 @@
 - **Android (`Grain-vVERSION.apk`):** Install directly via **MENU → SET UP → APP UPDATE** (on `v0.8.9+`) or download **`Grain-vVERSION.apk`** below and tap once to update in-place (keeps all LUTs, recipes, tunings, and photos). Still the lean build — ~5.6 MB, everything fully offline.
 - **iOS (`Grain-iOS-vVERSION.ipa` — Free Sideload):** unchanged this round (sideload instructions as before).
 
-### What's new in v0.9.47 — video mode (Android)
+### What's new in v0.9.48 — video recording fixed (Android)
+
+- **Pressing record in v0.9.47 showed an error and saved no clip.** The clip's encoder was asked for
+  its input surface after it had already been started, and Android only allows that while the
+  encoder is configured ("valid only at Configured state; currently at Running state"). The surface
+  is now created at the right moment, so recording starts. If you installed v0.9.47, update to
+  this version to record.
+
+### Previously in v0.9.47 — video mode (Android)
 
 - **`DRIVE` has a new stop: `VIDEO`.** Turn the drive dial to `VIDEO` and the shutter starts and
   stops a clip. What you see is what is recorded: the viewfinder draws every frame into the
