@@ -3,7 +3,17 @@
 - **Android (`Grain-vVERSION.apk`):** Install directly via **MENU → SET UP → APP UPDATE** (on `v0.8.9+`) or download **`Grain-vVERSION.apk`** below and tap once to update in-place (keeps all LUTs, recipes, tunings, and photos). Still the lean build — ~5.6 MB, everything fully offline.
 - **iOS (`Grain-iOS-vVERSION.ipa` — Free Sideload):** unchanged this round (sideload instructions as before).
 
-### What's new in v0.9.48 — video recording fixed (Android)
+### What's new in v0.9.49 — clips fill the frame, the right way up (Android)
+
+- **A clip recorded with the phone turned sideways came out as a small, sideways picture with a
+  black frame around it.** The picture was drawn into the clip at the viewfinder's own pixel size
+  instead of the encoder's, and it was not turned to match the screen. A clip now fills its frame
+  edge to edge and is upright whichever way the phone is held.
+- **The viewfinder no longer zooms in when the phone is turned sideways.** It showed the middle of
+  the scene at 1.8× because the picture was scaled to the turned screen's shape. It now shows the
+  same picture as upright: the whole scene in `BODY`, the same crop for `4:3` and `1:1`.
+
+### Previously in v0.9.48 — video recording fixed (Android)
 
 - **Pressing record in v0.9.47 showed an error and saved no clip.** The clip's encoder was asked for
   its input surface after it had already been started, and Android only allows that while the

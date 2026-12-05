@@ -8272,11 +8272,19 @@ public final class MainActivity extends ComponentActivity
     if (video.is4K() && previewCap < 3840) effective.set(VideoSettings.QUALITY, "1080p");
     recSettings = effective.toMap();
     recFilm = Recipe.ALL[recipe].name;
-    recRatio = video.frameRatioLabel(back.landscape);
+    // The viewfinder's surface never turns with the phone: it turns the picture inside itself so
+    // that it reads upright on the turned screen. A clip frame has the shape of the screen as the
+    // phone is held, so the picture is turned back the other way on its way into the encoder, and
+    // a quarter-turned picture means a sideways frame. Re-laying the preview out here makes the
+    // clip start on exactly the picture the screen shows.
+    int viewTurn = camera.updateTransform(zoom);
+    int clipTurn = (360 - viewTurn) % 360;
+    boolean sideways = clipTurn % 180 != 0;
+    recRatio = video.frameRatioLabel(sideways);
     VideoRecorder rec =
         new VideoRecorder(
             effective,
-            back.landscape,
+            sideways,
             withSound,
             file,
             new VideoRecorder.Listener() {
@@ -8303,7 +8311,7 @@ public final class MainActivity extends ComponentActivity
     recSound = withSound;
     recStartMs = SystemClock.uptimeMillis();
     // the recorder may have settled for 1080p: its own size is what the encoder surface takes
-    previewRenderer.setVideoSurface(surface, rec.width(), rec.height(), null);
+    previewRenderer.setVideoSurface(surface, rec.width(), rec.height(), clipTurn, null);
     if (sounds && sound != null) sound.play(MediaActionSound.START_VIDEO_RECORDING);
     stopMagnifier();
     shutter.setText("◉");
@@ -8325,7 +8333,7 @@ public final class MainActivity extends ComponentActivity
     back.lamp.set(busy ? 2 : 0);
     // Take the picture away from the encoder first, then let the recorder close the file.
     final java.util.concurrent.CountDownLatch detached = new java.util.concurrent.CountDownLatch(1);
-    previewRenderer.setVideoSurface(null, 0, 0, detached::countDown);
+    previewRenderer.setVideoSurface(null, 0, 0, 0, detached::countDown);
     final VideoRecorder rec = recorder;
     files.execute(
         () -> {
@@ -8345,7 +8353,7 @@ public final class MainActivity extends ComponentActivity
   }
 
   private void detachVideoSurface() {
-    if (previewRenderer != null) previewRenderer.setVideoSurface(null, 0, 0, null);
+    if (previewRenderer != null) previewRenderer.setVideoSurface(null, 0, 0, 0, null);
   }
 
   /** The recorder wrote a complete file: move it into the private roll with its receipt. */

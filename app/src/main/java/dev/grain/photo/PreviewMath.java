@@ -17,20 +17,55 @@ public final class PreviewMath {
     float naturalWidth = sensorSwap ? bufferHeight : bufferWidth;
     float naturalHeight = sensorSwap ? bufferWidth : bufferHeight;
     int extraRotation = Math.floorMod(-displayDegrees,360);
-    boolean displaySwap = extraRotation==90||extraRotation==270;
-    float width = displaySwap ? naturalHeight : naturalWidth;
-    float height = displaySwap ? naturalWidth : naturalHeight;
-    float scale = (float)(Math.max(viewWidth/width,viewHeight/height)*Framing.zoom(zoom));
+    // The view is measured in the screen's own coordinates, which never turn: a phone held
+    // sideways still draws into an upright view, and only the corners move (below) so that the
+    // picture reads upright on the turned screen. The picture therefore always spans its natural
+    // width across the view and its natural height down it. Scaling it against the turned size
+    // instead (v0.9.48 and earlier) zoomed a sideways viewfinder by the screen's aspect.
+    float scale = (float)(Math.max(viewWidth/naturalWidth,viewHeight/naturalHeight)*Framing.zoom(zoom));
     float[] x={0,1,1,0}, y={0,0,1,1}, out=new float[8];
     for(int i=0;i<4;i++){
       float rx=x[i],ry=y[i];
       if(extraRotation==90){rx=1-y[i];ry=x[i];}
       else if(extraRotation==180){rx=1-x[i];ry=1-y[i];}
       else if(extraRotation==270){rx=y[i];ry=1-x[i];}
-      out[i*2]=viewWidth/2f+(rx-.5f)*width*scale;
-      out[i*2+1]=viewHeight/2f+(ry-.5f)*height*scale;
+      out[i*2]=viewWidth/2f+(rx-.5f)*naturalWidth*scale;
+      out[i*2+1]=viewHeight/2f+(ry-.5f)*naturalHeight*scale;
     }
     return out;
+  }
+
+  /**
+   * How far the picture is turned clockwise inside the view (0/90/180/270), read from the corner
+   * order {@link #destinationCorners} returns: TL→TR is the picture's own "right", in a view whose
+   * y axis points down.
+   */
+  public static int turnOf(float[] dst) {
+    float dx = dst[2] - dst[0], dy = dst[3] - dst[1];
+    if (Math.abs(dx) >= Math.abs(dy)) return dx >= 0 ? 0 : 180;
+    return dy >= 0 ? 90 : 270;
+  }
+
+  /**
+   * Where a point of the viewfinder (fractions of the view, y down) lands in a clip frame that is
+   * turned by {@code rotation} degrees clockwise (0/90/180/270) with respect to the view.
+   *
+   * <p>The viewfinder's surface never turns with the phone: held sideways, the phone still draws
+   * into an upright surface and the picture is turned inside it so that it reads upright on the
+   * turned screen. A clip frame has the shape of the screen as the phone is held, so the picture
+   * has to be turned back the other way on its way into the encoder.
+   */
+  public static float[] turnIntoFrame(float sx, float sy, int rotation) {
+    switch (Math.floorMod(rotation, 360)) {
+      case 90:
+        return new float[] {1f - sy, sx};
+      case 180:
+        return new float[] {1f - sx, 1f - sy};
+      case 270:
+        return new float[] {sy, 1f - sx};
+      default:
+        return new float[] {sx, sy};
+    }
   }
 
   /**

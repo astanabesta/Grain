@@ -162,6 +162,8 @@ final class LivePreviewRenderer implements GLSurfaceView.Renderer {
   private EGLSurface videoEglSurface;
   private Surface videoWindow;
   private int videoW, videoH;
+  /** Clockwise turn (0/90/180/270) applied to the viewfinder's picture on its way into the clip. */
+  private int videoTurn;
   /** The first frame drawn into the current encoder surface: the clip's zero. */
   private long videoStartNanos;
   /** The camera timestamp of the last frame drawn into the encoder. */
@@ -320,7 +322,7 @@ final class LivePreviewRenderer implements GLSurfaceView.Renderer {
         return; // no frame yet
       }
       if (pendingLut != null || pendingSize == 0) uploadLut();
-      drawScene(viewW, viewH);
+      drawScene(viewW, viewH, 0);
       // The view redraws on every vsync, the camera delivers fewer frames: only a frame the camera
       // has not sent before goes into the clip. (A HAL that reports no timestamp is taken at face value.)
       if (videoAttached && (frameStamp == 0 || frameStamp != lastVideoFrameStamp)) {
@@ -346,17 +348,23 @@ final class LivePreviewRenderer implements GLSurfaceView.Renderer {
 
   private int refreshCounter;
 
-  /** Draws the scene (OES sample → optional LUT) into the current framebuffer of view size vw×vh. */
-  private void drawScene(int vw, int vh) {
+  /**
+   * Draws the scene (OES sample → optional LUT) into the current framebuffer with a vw×vh viewport.
+   * {@code turn} (0/90/180/270, clockwise) turns the picture inside that viewport — see {@link
+   * PreviewMath#turnIntoFrame}.
+   */
+  private void drawScene(int vw, int vh, int turn) {
     GLES30.glViewport(0, 0, Math.max(1, vw), Math.max(1, vh));
     GLES30.glUseProgram(program);
-    // dst is in pixels of the original view; NDC is derived from that view, so the quad keeps
-    // the same relative placement/scaling even when rendering into the smaller readback FBO.
+    // dst is in pixels of the original view; the frame fractions are derived from that view, so
+    // the quad keeps the same relative placement/scaling even when rendering into the smaller
+    // readback FBO, and covers the whole of a clip frame whatever its pixel size.
     FloatBuffer vb = corners.asFloatBuffer();
     vb.clear();
     for (int i = 0; i < 8; i += 2) {
-      vb.put(dstCorners[i] / viewW * 2f - 1f);
-      vb.put(1f - dstCorners[i + 1] / viewH * 2f);
+      float[] at = PreviewMath.turnIntoFrame(dstCorners[i] / viewW, dstCorners[i + 1] / viewH, turn);
+      vb.put(at[0] * 2f - 1f);
+      vb.put(1f - at[1] * 2f);
     }
     vb.position(0);
     quadUv.position(0);
@@ -441,7 +449,7 @@ final class LivePreviewRenderer implements GLSurfaceView.Renderer {
       fboH = h;
     }
     GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo);
-    drawScene(w, h);
+    drawScene(w, h, 0);
     ByteBuffer buf = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder());
     GLES30.glReadPixels(0, 0, w, h, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buf);
     GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
@@ -463,13 +471,15 @@ final class LivePreviewRenderer implements GLSurfaceView.Renderer {
 
   /**
    * Points the renderer at a video encoder's input surface (or, with null, back at nothing).
-   * {@code done} runs on the GL thread once the change has been made, whether or not it worked.
+   * {@code turn} is how far the picture has to be turned clockwise (0/90/180/270) to sit upright
+   * in a frame that has the shape of the screen as the phone is held. {@code done} runs on the GL
+   * thread once the change has been made, whether or not it worked.
    */
-  void setVideoSurface(Surface surface, int width, int height, Runnable done) {
+  void setVideoSurface(Surface surface, int width, int height, int turn, Runnable done) {
     Runnable task =
         () -> {
           try {
-            attachVideo(surface, width, height);
+            attachVideo(surface, width, height, turn);
           } finally {
             if (done != null) done.run();
           }
@@ -507,7 +517,7 @@ final class LivePreviewRenderer implements GLSurfaceView.Renderer {
     }
   }
 
-  private void attachVideo(Surface surface, int width, int height) {
+  private void attachVideo(Surface surface, int width, int height, int turn) {
     releaseVideoSurface();
     if (surface == null || width <= 0 || height <= 0) return;
     EGLDisplay display = EGL14.eglGetCurrentDisplay();
@@ -528,6 +538,7 @@ final class LivePreviewRenderer implements GLSurfaceView.Renderer {
     videoWindow = surface;
     videoW = width;
     videoH = height;
+    videoTurn = Math.floorMod(turn, 360);
     videoStartNanos = 0;
     lastVideoFrameStamp = Long.MIN_VALUE;
     videoAttached = true;
@@ -553,9 +564,8 @@ final class LivePreviewRenderer implements GLSurfaceView.Renderer {
   }
 
   /**
-   * Draws the current frame into the encoder surface. The quad's NDC coordinates are derived from
-   * the viewfinder's own view size, so the encoder frame is the viewfinder's picture rect scaled to
-   * the encoder size: same crop, same zoom, same look.
+   * Draws the current frame into the encoder surface: the viewfinder's picture, turned to the
+   * screen's orientation, filling the whole encoder frame — same crop, same zoom, same look.
    */
   private void drawVideoFrame() {
     EGLDisplay display = videoDisplay;
@@ -569,10 +579,9 @@ final class LivePreviewRenderer implements GLSurfaceView.Renderer {
     try {
       if (!EGL14.eglMakeCurrent(display, target, target, context))
         throw new IllegalStateException("encoder surface: EGL error " + EGL14.eglGetError());
-      GLES30.glViewport(0, 0, videoW, videoH);
       GLES30.glClearColor(0f, 0f, 0f, 1f);
       GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT);
-      drawScene(viewW, viewH);
+      drawScene(videoW, videoH, videoTurn);
       // the clip's first frame is zero, so the file starts at zero whatever the encoder does with it
       EGLExt.eglPresentationTimeANDROID(display, target, VideoClock.videoPtsNanos(nanos, videoStartNanos));
       swapped = EGL14.eglSwapBuffers(display, target);
@@ -591,6 +600,7 @@ final class LivePreviewRenderer implements GLSurfaceView.Renderer {
     EGLSurface egl = videoEglSurface;
     videoEglSurface = null;
     videoWindow = null;
+    videoTurn = 0;
     if (egl != null && egl != EGL14.EGL_NO_SURFACE && videoDisplay != null) {
       try {
         EGL14.eglDestroySurface(videoDisplay, egl);

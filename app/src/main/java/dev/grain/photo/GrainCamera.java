@@ -2054,15 +2054,17 @@ public final class GrainCamera {
           750);
   }
 
-  public void updateTransform(double zoom) {
+  /** Lays the preview out for the current view, screen turn and zoom; returns the picture's turn. */
+  public int updateTransform(double zoom) {
     if (previewSize == null || chars == null
-        || texture.getWidth() == 0 || texture.getHeight() == 0) return;
+        || texture.getWidth() == 0 || texture.getHeight() == 0) return 0;
     int width=texture.getWidth(),height=texture.getHeight();
     // The GL viewfinder already handles SENSOR_ORIENTATION. JPEG orientation is a different pipeline.
     // The GL viewfinder handles SENSOR_ORIENTATION. JPEG orientation is a different pipeline.
     float[] destination=PreviewMath.destinationCorners(width,height,previewSize.getWidth(),
         previewSize.getHeight(),sensorRotation,displayDegrees(),zoom);
     texture.setCorners(destination, width, height);
+    return PreviewMath.turnOf(destination);
   }
 
   private int displayDegrees() {
