@@ -131,7 +131,18 @@ final class VideoRecorder {
   private VideoSettings settings;
   private final File output;
   private final boolean sideways;
+  /** The camera stream the frames are drawn from (sensor orientation); 0 when it is not known. */
+  private final int streamWidth, streamHeight;
+
   private int width, height;
+  /** The frame the clip was asked for, before the encoder had its say. */
+  private int wantedWidth, wantedHeight;
+
+  /** 0 = the full frame, 1 = the UHD frame for the shape, 2 = 1080p. */
+  private int attempt;
+
+  /** The chosen codec would not take the full frame: the other one is tried first. */
+  private boolean codecSwapped;
   /** Sound was asked for (microphone on and permission granted). */
   private final boolean wantSound;
   private final long limitMs;
@@ -181,11 +192,28 @@ final class VideoRecorder {
 
   VideoRecorder(
       VideoSettings settings, boolean sideways, boolean wantSound, File output, Listener listener) {
+    this(settings, sideways, wantSound, output, listener, 0, 0);
+  }
+
+  /**
+   * @param streamWidth the camera stream the frames are drawn from, in the sensor's orientation
+   * @param streamHeight the same, height first; 0 when the stream is not known
+   */
+  VideoRecorder(
+      VideoSettings settings,
+      boolean sideways,
+      boolean wantSound,
+      File output,
+      Listener listener,
+      int streamWidth,
+      int streamHeight) {
     this.settings = settings;
     this.sideways = sideways;
     this.wantSound = wantSound;
     this.output = output;
     this.listener = listener;
+    this.streamWidth = streamWidth;
+    this.streamHeight = streamHeight;
     this.limitMs = settings.clipLimitSeconds() * 1000L;
     this.codec = settings.hevc() ? "HEVC" : "H.264";
   }
@@ -196,7 +224,11 @@ final class VideoRecorder {
    * reporting the reason through the listener.
    */
   Surface start() {
-    int[] size = settings.frameSize(sideways);
+    int[] size = frameForAttempt();
+    if (attempt == 0) {
+      wantedWidth = size[0];
+      wantedHeight = size[1];
+    }
     width = size[0];
     height = size[1];
     try {
@@ -204,19 +236,14 @@ final class VideoRecorder {
       muxer = new MediaMuxer(output.getPath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
     } catch (Throwable t) {
       Log.w(TAG, "could not start the video encoder", t);
-      if (settings.is4K() && !sizeFallback) {
-        // Some encoders refuse 4K: record 1080p rather than nothing, and say so in the receipt.
-        sizeFallback = true;
-        VideoSettings fullHd = new VideoSettings();
-        fullHd.fromMap(settings.toMap());
-        fullHd.set(VideoSettings.QUALITY, "1080p");
-        settings = fullHd;
+      if (nextAttempt()) {
         release();
         return start();
       }
       failNow("This phone could not start the " + codec + " encoder: " + describe(t));
       return null;
     }
+    if (attempt > 0) sizeFallback = true;
     if (wantSound) openAudio();
     thread = new HandlerThread("GrainVideo");
     thread.start();
@@ -255,6 +282,42 @@ final class VideoRecorder {
     return height;
   }
 
+  /** The frame the clip was asked for, valid once {@link #start()} has returned. */
+  int wantedWidth() {
+    return wantedWidth;
+  }
+
+  int wantedHeight() {
+    return wantedHeight;
+  }
+
+  /** The frame for this attempt: the full one, the UHD one for the shape, or 1080p. */
+  private int[] frameForAttempt() {
+    if (attempt == 0) return settings.frameSizeFor(sideways, streamWidth, streamHeight);
+    if (attempt == 1) return settings.frameSize(sideways);
+    VideoSettings fullHd = new VideoSettings();
+    fullHd.fromMap(settings.toMap());
+    fullHd.set(VideoSettings.QUALITY, "1080p");
+    return fullHd.frameSize(sideways);
+  }
+
+  /**
+   * Moves on to the next smaller frame after the encoder refused one. The chosen codec goes first;
+   * if it will not take the full frame the other codec gets one try at it before the frame shrinks,
+   * and 1080p is the last resort. A 1080p clip never shrinks.
+   */
+  private boolean nextAttempt() {
+    if (!settings.is4K() || attempt >= 2) return false;
+    if (attempt == 0 && !codecSwapped) {
+      codecSwapped = true;
+      return true;
+    }
+    // a smaller frame goes to the chosen codec first again
+    codecSwapped = false;
+    attempt++;
+    return true;
+  }
+
   // ── encoders ────────────────────────────────────────────────────────────────
 
   private static final String MIME_AVC = MediaFormat.MIMETYPE_VIDEO_AVC,
@@ -266,8 +329,10 @@ final class VideoRecorder {
     format.setInteger(
         MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
     int bitrate = settings.videoBitrate(width, height);
-    // settings.videoBitrate() already discounts HEVC; an H.264 fallback needs the full rate back
+    // settings.videoBitrate() discounts HEVC only when the settings ask for it: an H.264 fallback
+    // needs the full rate back, and an HEVC fallback for an H.264 setting needs the discount
     if (MIME_AVC.equals(mime) && settings.hevc()) bitrate = bitrate * 4 / 3;
+    if (MIME_HEVC.equals(mime) && !settings.hevc()) bitrate = bitrate * 3 / 4;
     format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
     format.setInteger(MediaFormat.KEY_FRAME_RATE, VideoSettings.FRAME_RATE);
     format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
@@ -285,12 +350,18 @@ final class VideoRecorder {
                 ? MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
                 : MediaCodecInfo.CodecProfileLevel.AVCProfileHigh);
         if (Math.max(width, height) > 1920) {
-          // 4K needs level 5.1; left unnamed, some encoders refuse the format outright
+          // 4K needs level 5.1; left unnamed, some encoders refuse the format outright. The
+          // sensor's whole 4:3 picture (12.5 MP) is past 5.1: HEVC level 6, H.264 level 6.1.
+          boolean beyondUhd = (long) width * height > 4096L * 2304L;
           format.setInteger(
               MediaFormat.KEY_LEVEL,
               MIME_HEVC.equals(mime)
-                  ? MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51
-                  : MediaCodecInfo.CodecProfileLevel.AVCLevel51);
+                  ? (beyondUhd
+                      ? MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel6
+                      : MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51)
+                  : (beyondUhd
+                      ? MediaCodecInfo.CodecProfileLevel.AVCLevel61
+                      : MediaCodecInfo.CodecProfileLevel.AVCLevel51));
         }
       } catch (Throwable ignored) {
         // some encoders do not publish profiles; the default is fine
@@ -309,21 +380,23 @@ final class VideoRecorder {
 
   private MediaCodec openVideoEncoder() throws IOException {
     String mime = settings.hevc() ? MIME_HEVC : MIME_AVC;
+    if (codecSwapped) mime = MIME_HEVC.equals(mime) ? MIME_AVC : MIME_HEVC;
+    String other = MIME_HEVC.equals(mime) ? MIME_AVC : MIME_HEVC;
     try {
       return surfaceEncoder(mime, videoFormat(mime, true));
     } catch (Throwable withProfile) {
       try {
         return surfaceEncoder(mime, videoFormat(mime, false));
       } catch (Throwable plain) {
-        if (!settings.hevc()) throw asIoException(plain);
-        // No HEVC encoder on this phone: record H.264 and say so in the receipt.
+        // The chosen codec will not start (the phone has none, or it will not take this frame):
+        // try the other one and say so in the receipt.
         try {
-          MediaCodec fallback = surfaceEncoder(MIME_AVC, videoFormat(MIME_AVC, false));
+          MediaCodec fallback = surfaceEncoder(other, videoFormat(other, false));
           codecFallback = true;
-          codec = "H.264";
+          codec = MIME_HEVC.equals(other) ? "HEVC" : "H.264";
           return fallback;
-        } catch (Throwable h264) {
-          throw asIoException(h264);
+        } catch (Throwable second) {
+          throw asIoException(plain);
         }
       }
     }
@@ -337,6 +410,19 @@ final class VideoRecorder {
   private MediaCodec surfaceEncoder(String mime, MediaFormat format) throws IOException {
     MediaCodec encoder = MediaCodec.createEncoderByType(mime);
     try {
+      // An encoder that cannot take the frame says so here, before it is configured: that is the
+      // cue to try the next codec or size instead of failing the whole clip.
+      try {
+        MediaCodecInfo.VideoCapabilities video =
+            encoder.getCodecInfo().getCapabilitiesForType(mime).getVideoCapabilities();
+        if (video != null && !video.isSizeSupported(width, height))
+          throw new IOException(
+              "the " + mime + " encoder does not take " + width + " × " + height);
+      } catch (IOException refused) {
+        throw refused;
+      } catch (Throwable ignored) {
+        // capabilities unknown: configure() decides
+      }
       encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
       inputSurface = encoder.createInputSurface();
       encoder.start();

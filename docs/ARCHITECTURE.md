@@ -37,11 +37,16 @@ geometry; it is pure Java and unit-tested.
   tagged `MUTED`; nothing is lost.
 - If the phone has no HEVC encoder the clip falls back to H.264, and if it refuses 4K it falls back
   to 1080p. Both are stated in the receipt.
-- A 4K clip needs a 4K camera stream: in `VIDEO` at `4K` the session is the 3840-pixel preview on
-  its own, because phones refuse a 4K preview beside the JPEG/RAW capture streams. The clip is
-  recorded at 4K only while that stream really runs (`VideoSettings.is4KFor`); otherwise it is
-  1080p, the viewfinder says `1080p`, and the receipt's `source` names the stream it was drawn
-  from.
+- A 4K clip needs a 4K camera stream: in `VIDEO` at `4K` the session is the large preview on its
+  own, because phones refuse a 4K preview beside the JPEG/RAW capture streams. `BODY` asks for the
+  3840-pixel 16:9 stream; `4:3` and `1:1` ask for the largest 4:3 stream (up to 16 MP), so the
+  frame is the stream's whole picture (`VideoSettings.frameSizeFor`: 4080 × 3060 gives 3060 × 4080
+  and 3060 × 3060). A clip is 4K only while that stream really runs
+  (`VideoSettings.frameFitsStream`); otherwise it is 1080p, the viewfinder says `1080p`, and the
+  receipt's `source` names the stream it was drawn from.
+- The encoder ladder in `VideoRecorder` is: the full frame, then the UHD frame for the shape, then
+  1080p. The chosen codec goes first and the other codec gets one try at the full frame. The
+  receipt records `wantedFrame` and `measuredFps`.
 - `PhotoStore.saveClip` stages the MP4, extracts a poster frame and commits `clip.mp4`,
   `photo.jpg` and `receipt.json` by rename, exactly like a photo. Export goes to `Movies/Grain`.
 - The iOS build does not record video.

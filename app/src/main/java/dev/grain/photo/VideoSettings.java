@@ -177,12 +177,9 @@ public final class VideoSettings {
     return get(key);
   }
 
-  /**
-   * Whether a clip can really be 4K: the quality is 4K and the camera runs a preview stream whose
-   * short side is at least the 4K short side (the clip is drawn from that stream).
-   */
-  public boolean is4KFor(int previewShortEdge) {
-    return is4K() && previewShortEdge >= SHORT_SIDE_4K;
+  /** True for the 9:16 frame, which keeps the UHD size; 4:3 and 1:1 take the sensor's picture. */
+  public boolean isBodyShape() {
+    return "BODY".equals(get(SHAPE));
   }
 
   public boolean is4K() {
@@ -271,6 +268,39 @@ public final class VideoSettings {
       w = even((int) Math.round(shortSide * a));
     }
     return sideways ? new int[] {h, w} : new int[] {w, h};
+  }
+
+  /**
+   * The encoded frame in pixels for a camera stream of {@code streamWidth} × {@code streamHeight}
+   * (the sensor's own orientation, width first), turned like {@link #frameSize} turns it. 1080p
+   * does not depend on the stream. At 4K the 9:16 frame stays UHD (2160 × 3840), while 4:3 and 1:1
+   * take the stream's whole picture: a 4080 × 3060 stream gives 3060 × 4080 and 3060 × 3060, a
+   * 2880 × 2160 stream gives 2160 × 2880 and 2160 × 2160.
+   */
+  public int[] frameSizeFor(boolean sideways, int streamWidth, int streamHeight) {
+    int[] upright = frameSize(false);
+    if (is4K() && !isBodyShape() && streamWidth > 0 && streamHeight > 0) {
+      int shortSide = even(Math.min(streamWidth, streamHeight));
+      int longSide = even(Math.max(streamWidth, streamHeight));
+      upright =
+          "1:1".equals(get(SHAPE))
+              ? new int[] {shortSide, shortSide}
+              : new int[] {shortSide, longSide};
+    }
+    return sideways ? new int[] {upright[1], upright[0]} : upright;
+  }
+
+  /**
+   * Whether a stream of this size fills the 4K frame with real pixels: its short side reaches the
+   * 4K short side and its long side reaches the frame's long side. A smaller stream means the clip
+   * cannot be 4K, whatever the menu says.
+   */
+  public boolean frameFitsStream(int streamWidth, int streamHeight) {
+    if (!is4K()) return true;
+    if (streamWidth <= 0 || streamHeight <= 0) return false;
+    int[] frame = frameSize(false);
+    return Math.min(streamWidth, streamHeight) >= Math.min(frame[0], frame[1])
+        && Math.max(streamWidth, streamHeight) >= Math.max(frame[0], frame[1]);
   }
 
   private static int even(int v) {

@@ -135,16 +135,61 @@ public class VideoSettingsTest {
   }
 
   @Test
-  public void fourKIsOnlyHonestOnAFourKStream() {
+  public void fourThreeAndSquareTakeTheStreamsWholePicture() {
     VideoSettings v = new VideoSettings();
-    assertFalse("1080p never claims 4K", v.is4KFor(2160));
+    v.set(VideoSettings.QUALITY, "4K");
+    assertTrue(v.isBodyShape());
+    // 9:16 stays UHD whatever the stream
+    assertPair(new int[] {2160, 3840}, v.frameSizeFor(false, 4080, 3060));
+    assertPair(new int[] {3840, 2160}, v.frameSizeFor(true, 4080, 3060));
+    v.set(VideoSettings.SHAPE, "4:3");
+    assertFalse(v.isBodyShape());
+    assertPair(new int[] {3060, 4080}, v.frameSizeFor(false, 4080, 3060));
+    assertPair(new int[] {4080, 3060}, v.frameSizeFor(true, 4080, 3060));
+    assertPair(new int[] {3024, 4032}, v.frameSizeFor(false, 4032, 3024));
+    assertPair(new int[] {2160, 2880}, v.frameSizeFor(false, 2880, 2160));
+    v.set(VideoSettings.SHAPE, "1:1");
+    assertPair(new int[] {3060, 3060}, v.frameSizeFor(false, 4080, 3060));
+    assertPair(new int[] {2160, 2160}, v.frameSizeFor(false, 2880, 2160));
+    // an unknown stream falls back to the UHD frame for the shape
+    v.set(VideoSettings.SHAPE, "4:3");
+    assertPair(new int[] {2160, 2880}, v.frameSizeFor(false, 0, 0));
+    // 1080p does not depend on the stream
+    v.set(VideoSettings.QUALITY, "1080p");
+    assertPair(new int[] {1080, 1440}, v.frameSizeFor(false, 4080, 3060));
+    assertPair(new int[] {1440, 1080}, v.frameSizeFor(true, 4080, 3060));
+    for (String quality : VideoSettings.QUALITIES) {
+      v.set(VideoSettings.QUALITY, quality);
+      for (String shape : VideoSettings.SHAPES) {
+        v.set(VideoSettings.SHAPE, shape);
+        for (boolean sideways : new boolean[] {false, true}) {
+          int[] size = v.frameSizeFor(sideways, 4080, 3060);
+          assertTrue("even width " + quality + " " + shape, size[0] % 2 == 0);
+          assertTrue("even height " + quality + " " + shape, size[1] % 2 == 0);
+          assertTrue("the frame fits the stream", v.frameFitsStream(4080, 3060));
+        }
+      }
+    }
+  }
+
+  @Test
+  public void fourKIsOnlyHonestOnAStreamThatFillsTheFrame() {
+    VideoSettings v = new VideoSettings();
+    assertTrue("1080p never claims 4K", v.frameFitsStream(1920, 1080));
     v.set(VideoSettings.QUALITY, "4K");
     assertTrue(v.is4K());
-    assertFalse("no stream open", v.is4KFor(0));
-    assertFalse("a 1080p stream is not 4K", v.is4KFor(1080));
-    assertFalse("a 1440p stream is not 4K", v.is4KFor(1440));
-    assertTrue("a 4K 16:9 stream (3840 × 2160)", v.is4KFor(2160));
-    assertTrue("a 4K 4:3 stream (3840 × 2880)", v.is4KFor(2880));
+    assertFalse("no stream open", v.frameFitsStream(0, 0));
+    assertFalse("a 1080p stream is not 4K", v.frameFitsStream(1920, 1080));
+    assertFalse("a 1440p stream is not 4K", v.frameFitsStream(2560, 1440));
+    assertTrue("a UHD stream", v.frameFitsStream(3840, 2160));
+    assertFalse("a 4:3 UHD stream cannot fill 9:16", v.frameFitsStream(2880, 2160));
+    v.set(VideoSettings.SHAPE, "4:3");
+    assertTrue("a 4:3 UHD stream", v.frameFitsStream(2880, 2160));
+    assertTrue("the sensor's own picture", v.frameFitsStream(4080, 3060));
+    assertFalse("a 1080p 4:3 stream", v.frameFitsStream(1920, 1440));
+    v.set(VideoSettings.SHAPE, "1:1");
+    assertTrue("the sensor's own picture", v.frameFitsStream(4080, 3060));
+    assertFalse("a 1080p 4:3 stream", v.frameFitsStream(1920, 1440));
   }
 
   @Test

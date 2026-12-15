@@ -3,6 +3,19 @@
 - **Android (`Grain-vVERSION.apk`):** Install directly via **MENU → SET UP → APP UPDATE** (on `v0.8.9+`) or download **`Grain-vVERSION.apk`** below and tap once to update in-place (keeps all LUTs, recipes, tunings, and photos). Still the lean build — ~5.6 MB, everything fully offline.
 - **iOS (`Grain-iOS-vVERSION.ipa` — Free Sideload):** unchanged this round (sideload instructions as before).
 
+### What's new in v0.9.51 — 4:3 and 1:1 clips at full sensor size (Android)
+
+- **A `4:3` clip was 2160 × 2880, not the sensor's whole picture.** With `VIDEO QUALITY` on `4K`
+  the `4:3` frame now takes the camera's largest 4:3 stream (up to 16 MP): a 4080 × 3060 sensor
+  gives a 3060 × 4080 clip (4080 × 3060 with the phone turned), and `1:1` gives 3060 × 3060.
+  `BODY` (9:16) stays 2160 × 3840.
+- **If the phone's encoder will not take the full frame**, the clip is recorded at the UHD size for
+  the same shape (2160 × 2880 for `4:3`) or at 1080p, and a message says so. The other codec is
+  tried first — HEVC when H.264 refuses the frame — and the receipt records the frame that was
+  asked for, the frame that was recorded and the camera stream the clip was drawn from.
+- **The receipt now also shows the clip's actual frame rate**, which can be lower than 30 fps at
+  the largest sizes.
+
 ### What's new in v0.9.50 — real 4K video (Android)
 
 - **Clips were not really 4K.** With `VIDEO QUALITY` on `4K` the camera asked for a 4K stream

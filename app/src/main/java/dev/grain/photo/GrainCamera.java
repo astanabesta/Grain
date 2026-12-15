@@ -240,6 +240,10 @@ public final class GrainCamera {
   /** The preview stream the next open() should ask for: long edge in pixels and picture aspect. */
   private int previewLongEdge = 1920;
   private double previewAspect;
+  /** The next open asks for the largest stream with the picture's shape (the sensor's 4:3). */
+  private boolean previewFullSensor;
+  /** This camera would not run that stream: stop asking for it. */
+  private boolean fullSensorRefused;
   /** The largest preview long edge this camera has accepted so far. */
   private int previewMaxLongEdge = Integer.MAX_VALUE;
   private StreamConfigurationMap streamMap;
@@ -501,12 +505,13 @@ public final class GrainCamera {
       if (streams == null) throw new Exception("No public camera stream map");
       streamMap = streams;
       jpegSize = chooseJpeg(streams.getOutputSizes(ImageFormat.JPEG), maximumResolution);
+      Size[] previewSizes = streams.getOutputSizes(SurfaceTexture.class);
+      Size fullSensor =
+          previewFullSensor ? choosePreviewFullSensor(previewSizes, previewAspect) : null;
       previewSize =
-          choosePreview(
-              streams.getOutputSizes(SurfaceTexture.class),
-              jpegSize,
-              previewLongEdge,
-              previewAspect);
+          fullSensor != null
+              ? fullSensor
+              : choosePreview(previewSizes, jpegSize, previewLongEdge, previewAspect);
       jpegReader =
           ImageReader.newInstance(jpegSize.getWidth(), jpegSize.getHeight(), ImageFormat.JPEG, 2);
       jpegReader.setOnImageAvailableListener(
@@ -676,13 +681,45 @@ public final class GrainCamera {
   }
 
   /**
+   * The largest stream with the picture's shape, for the 4:3 and 1:1 video frames: they take the
+   * sensor's whole picture rather than the UHD size. 1:1 is cropped from the 4:3 picture, so it
+   * asks for 4:3 as well. Capped at 16 MP, the same memory-safety ceiling as stills. Null when
+   * the camera lists nothing of that shape.
+   */
+  private static Size choosePreviewFullSensor(Size[] sizes, double portraitAspect) {
+    if (sizes == null || sizes.length == 0 || portraitAspect <= 0) return null;
+    double desired =
+        portraitAspect == 1 ? 4.0 / 3.0 : portraitAspect >= 1 ? portraitAspect : 1 / portraitAspect;
+    Size best = null;
+    for (Size s : sizes) {
+      double a = (double) s.getWidth() / s.getHeight();
+      if (Math.abs(a - desired) > 0.02 * desired) continue;
+      if ((long) s.getWidth() * s.getHeight() > 16_000_000L) continue;
+      if (best == null
+          || (long) s.getWidth() * s.getHeight() > (long) best.getWidth() * best.getHeight())
+        best = s;
+    }
+    return best;
+  }
+
+  /**
    * The preview stream the next {@link #open} should ask for. {@code longEdge} is the longest side
    * in pixels (1920 by default, 3840 for 4K video); {@code portraitAspect} is the picture's width ÷
    * height with the phone upright (9:16, 3:4, 1:1), or 0 to follow the photo's sensor.
    */
   public void setPreviewRequest(int longEdge, double portraitAspect) {
+    setPreviewRequest(longEdge, portraitAspect, false);
+  }
+
+  /**
+   * The same, with {@code fullSensor}: the 4:3 and 1:1 video frames take the largest stream with
+   * the picture's shape (the sensor's own 4:3 picture, up to 16 MP) instead of the UHD size, so a
+   * 4080 × 3060 stream gives a 3060 × 4080 or 3060 × 3060 clip. Only video frames ask for it.
+   */
+  public void setPreviewRequest(int longEdge, double portraitAspect, boolean fullSensor) {
     previewLongEdge = Math.max(1920, Math.min(longEdge, previewMaxLongEdge));
     previewAspect = previewLongEdge > 1920 && portraitAspect > 0 ? portraitAspect : 0;
+    previewFullSensor = previewAspect > 0 && fullSensor && !fullSensorRefused;
   }
 
   /** The long side of the preview stream the next open will ask for. */
@@ -690,10 +727,16 @@ public final class GrainCamera {
     return previewLongEdge;
   }
 
-  /** The short side of the preview stream the camera is running, or 0 while it is closed. */
-  public int previewShortEdge() {
+  /** The preview stream the camera is running, width first, or 0 while it is closed. */
+  public int previewStreamWidth() {
     Size s = previewSize;
-    return s == null ? 0 : Math.min(s.getWidth(), s.getHeight());
+    return s == null ? 0 : s.getWidth();
+  }
+
+  /** The preview stream the camera is running, height first, or 0 while it is closed. */
+  public int previewStreamHeight() {
+    Size s = previewSize;
+    return s == null ? 0 : s.getHeight();
   }
 
   /** The preview stream the camera is running, as "width × height", or "" while it is closed. */
@@ -770,6 +813,26 @@ public final class GrainCamera {
             public void onConfigureFailed(CameraCaptureSession s) {
               if (token != generation) return;
               if (previewSize.getWidth() > 1920 || previewSize.getHeight() > 1920) {
+                if (previewFullSensor) {
+                  // The phone will not run its largest 4:3 stream. Keep 4K with the UHD-size
+                  // stream: the clip takes the stream's size, so nothing else has to change.
+                  previewFullSensor = false;
+                  fullSensorRefused = true;
+                  try {
+                    previewSize =
+                        choosePreview(
+                            streamMap.getOutputSizes(SurfaceTexture.class),
+                            jpegSize,
+                            previewLongEdge,
+                            previewAspect);
+                  } catch (Exception e) {
+                    postError("Preview unavailable: " + e.getMessage());
+                    return;
+                  }
+                  if (previewSurface != null) previewSurface.release();
+                  createSession(token);
+                  return;
+                }
                 // The phone will not run preview + capture with the 4K video stream. Keep the
                 // camera usable with the standard stream and tell the host.
                 previewMaxLongEdge = 1920;

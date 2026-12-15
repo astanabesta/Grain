@@ -351,6 +351,7 @@ public final class MainActivity extends ComponentActivity
   /** The preview stream the camera was last asked for, so it is only reopened when it must change. */
   private int previewEdge = 1920;
   private double previewAspect;
+  private boolean previewFull;
   /** The preview stream the camera has open differs from the one the settings ask for. */
   private boolean previewStale;
   /** The largest preview stream this phone's camera has accepted (4K until it says otherwise). */
@@ -359,7 +360,7 @@ public final class MainActivity extends ComponentActivity
   private int previewSettleTries;
   /** The settings and film the current clip was started with (they cannot change mid-clip). */
   private Map<String, String> recSettings;
-  private String recFilm = "", recRatio = "", recSource = "";
+  private String recFilm = "", recRatio = "", recSource = "", recWanted = "";
   private final Runnable recTick = this::tickRecording;
   private final Runnable previewSettle = this::settlePreviewRequest;
 
@@ -2786,6 +2787,7 @@ public final class MainActivity extends ComponentActivity
     previewCap = Math.min(previewCap, longEdge);
     previewEdge = longEdge;
     previewAspect = 0;
+    previewFull = false;
     previewStale = false;
     if (back != null && isVideoDrive())
       back.toast("4K STREAM UNAVAILABLE", "this phone records video at 1080p");
@@ -7441,7 +7443,9 @@ public final class MainActivity extends ComponentActivity
 
   /** True when the camera is really running a 4K video stream, not merely being asked for one. */
   private boolean uhdStream() {
-    return previewCap >= 3840 && camera != null && video.is4KFor(camera.previewShortEdge());
+    return previewCap >= 3840
+        && camera != null
+        && video.frameFitsStream(camera.previewStreamWidth(), camera.previewStreamHeight());
   }
 
   /**
@@ -7455,8 +7459,10 @@ public final class MainActivity extends ComponentActivity
     boolean uhd = videoDrive && video.is4K() && previewCap >= 3840;
     int edge = uhd ? 3840 : 1920;
     double aspect = uhd ? video.portraitAspect() : 0;
+    // the 4:3 and 1:1 frames take the sensor's whole picture, not the UHD crop
+    boolean full = uhd && !video.isBodyShape();
     camera.setVideoMode(videoDrive, video.stabilization(), flickerMode());
-    if (edge == previewEdge && aspect == previewAspect) return;
+    if (edge == previewEdge && aspect == previewAspect && full == previewFull) return;
     if (reopen && (busy || recorder != null)) {
       // a capture is in flight: keep the open camera as it is and switch when it is done
       previewStale = true;
@@ -7465,9 +7471,10 @@ public final class MainActivity extends ComponentActivity
       main.postDelayed(previewSettle, 500);
       return;
     }
-    camera.setPreviewRequest(edge, aspect);
+    camera.setPreviewRequest(edge, aspect, full);
     previewEdge = edge;
     previewAspect = aspect;
+    previewFull = full;
     previewStale = false;
     if (reopen) reopenCamera();
   }
@@ -8278,6 +8285,8 @@ public final class MainActivity extends ComponentActivity
     // a 4K stream. Otherwise the clip is 1080p and says so, rather than an upscaled "4K" file.
     boolean wanted4K = video.is4K();
     if (wanted4K && !uhdStream()) effective.set(VideoSettings.QUALITY, "1080p");
+    // the 4:3 and 1:1 frames are as large as the stream they are drawn from
+    int streamW = camera.previewStreamWidth(), streamH = camera.previewStreamHeight();
     recSource = camera.previewStreamLabel();
     recSettings = effective.toMap();
     recFilm = Recipe.ALL[recipe].name;
@@ -8311,9 +8320,12 @@ public final class MainActivity extends ComponentActivity
               public void onClipLimit() {
                 stopRecording(true);
               }
-            });
+            },
+            streamW,
+            streamH);
     Surface surface = rec.start();
     if (surface == null) return; // the recorder already reported why
+    recWanted = rec.wantedWidth() + " × " + rec.wantedHeight();
     recorder = rec;
     recStopping = false;
     recHitLimit = false;
@@ -8376,6 +8388,9 @@ public final class MainActivity extends ComponentActivity
     shutter.setContentDescription(isVideoDrive() ? "Start recording" : "Take photo");
     applyUiRotation(deviceRotation, false); // the phone may have been turned while the clip ran
     final boolean limit = recHitLimit;
+    // the stream's own pace can be slower than 30 fps at the largest sizes: the receipt says so
+    final double measuredFps =
+        clip.durationMs > 0 ? Math.round(clip.frames * 10000.0 / clip.durationMs) / 10.0 : 0.0;
     final JSONObject meta = new JSONObject();
     try {
       meta.put("video", true)
@@ -8385,7 +8400,9 @@ public final class MainActivity extends ComponentActivity
           .put("height", clip.height)
           .put("ratio", recRatio)
           .put("source", recSource)
+          .put("wantedFrame", recWanted)
           .put("frameRate", VideoSettings.FRAME_RATE)
+          .put("measuredFps", measuredFps)
           .put("codec", clip.codec)
           .put("codecFallback", clip.codecFallback)
           .put("sizeFallback", clip.sizeFallback)
@@ -8416,14 +8433,22 @@ public final class MainActivity extends ComponentActivity
                 () -> {
                   if (isDestroyed()) return;
                   updateThumb();
-                  if (back != null)
-                    back.toast(
-                        clip.sizeFallback
-                            ? "4K ENCODER UNAVAILABLE · CLIP AT 1080P"
-                            : clip.codecFallback
-                                ? "HEVC ENCODER UNAVAILABLE · CLIP IN H.264"
-                                : limit ? "CLIP LIMIT " + video.clipLimitLabel() : "CLIP SAVED",
-                        line);
+                  if (back != null) {
+                    String title =
+                        limit ? "CLIP LIMIT " + video.clipLimitLabel() : "CLIP SAVED";
+                    String sub = line;
+                    if (clip.sizeFallback) {
+                      title = "CLIP AT " + clip.width + " × " + clip.height;
+                      sub = "the phone's encoder will not take " + recWanted;
+                    } else if (clip.codecFallback) {
+                      title = "CLIP IN " + clip.codec;
+                      sub =
+                          "the phone would not start the "
+                              + ("HEVC".equals(clip.codec) ? "H.264" : "HEVC")
+                              + " encoder";
+                    }
+                    back.toast(title, sub);
+                  }
                 });
           } catch (Exception e) {
             if (clip.file.exists() && !clip.file.delete())
@@ -9406,7 +9431,11 @@ public final class MainActivity extends ComponentActivity
             .put(
                 "codec",
                 m.optString("codec")
-                    + (m.optBoolean("codecFallback") ? " (the phone has no HEVC encoder)" : ""))
+                    + (m.optBoolean("codecFallback")
+                        ? " ("
+                            + ("HEVC".equals(m.optString("codec")) ? "H.264" : "HEVC")
+                            + " was asked for)"
+                        : ""))
             .put(
                 "size",
                 m.optInt("width")
@@ -9418,7 +9447,17 @@ public final class MainActivity extends ComponentActivity
         String source = m.optString("source");
         if (!source.isEmpty()) v.put("source", source + " camera stream");
         if (m.optBoolean("hitLimit")) v.put("stopped", "at the clip limit");
-        if (m.optBoolean("sizeFallback")) v.put("note", "4K was not available: recorded 1080p");
+        double actualFps = m.optDouble("measuredFps", 0);
+        if (actualFps > 0) v.put("actualFps", actualFps);
+        if (m.optBoolean("sizeFallback"))
+          v.put(
+              "note",
+              "the phone's encoder would not take "
+                  + m.optString("wantedFrame")
+                  + ": recorded "
+                  + m.optInt("width")
+                  + " × "
+                  + m.optInt("height"));
         return v.toString(2);
       } catch (org.json.JSONException ignored) {
         return "{\"type\": \"clip\"}";

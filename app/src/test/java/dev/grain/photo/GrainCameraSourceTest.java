@@ -61,6 +61,26 @@ public class GrainCameraSourceTest {
   }
 
   @Test
+  public void theFullSensorStreamIsTheLargestOneWithThePicturesShape() {
+    String src = source();
+    assertTrue("open() must ask for the full-sensor stream", src.contains("choosePreviewFullSensor(previewSizes"));
+    String body = body(src, "private static Size choosePreviewFullSensor(");
+    assertTrue("only streams of the picture's shape count", body.contains("0.02 * desired"));
+    assertTrue("1:1 is cropped from the 4:3 picture", body.contains("portraitAspect == 1 ? 4.0 / 3.0"));
+    assertTrue("the stream is capped for memory safety", body.contains("16_000_000L"));
+  }
+
+  @Test
+  public void aRefusedFullSensorStreamKeepsFourKWithTheUhdStream() {
+    String body = body(source(), "public void onConfigureFailed(");
+    int full = body.indexOf("if (previewFullSensor) {");
+    int standard = body.indexOf("previewMaxLongEdge = 1920");
+    assertTrue("the full-sensor refusal must be handled", full >= 0);
+    assertTrue("and it must come before the 1080p fallback", full < standard);
+    assertTrue("it drops the full-sensor request", body.contains("previewFullSensor = false"));
+  }
+
+  @Test
   public void closingTheCameraDropsTheRunningStreamSize() {
     String body = body(source(), "public void close() {");
     int drop = body.indexOf("previewSize = null");
